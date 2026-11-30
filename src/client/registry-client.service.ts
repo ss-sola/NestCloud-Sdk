@@ -20,6 +20,7 @@ import { ServiceAddressUtil } from '@/util/service-address.util';
 import { enableAutoRegister } from './enable-registry-client.decorator';
 import { getOptions } from '@/config-center/options';
 import { ProjectException } from '@/exception/global.exception';
+import { WeightedStrategy } from '@/http/strategy/lb.weighted';
 import {
   parseControlPlaneToken,
   parseRegistryUrls,
@@ -35,6 +36,7 @@ const serviceMapSchema = z.record(
       host: z.string().min(1),
       port: z.int().min(1).max(65_535),
       lastHeartbeat: z.number(),
+      weight: z.int().min(0).max(1_000).optional(),
       baseUrl: z
         .string()
         .nullish()
@@ -65,6 +67,7 @@ export class RegistryClientService implements AfterApplicationBootstrap, OnModul
   private readonly heartbeatInterval: number;
   private readonly syncInterval: number;
   private readonly shutdown = new AbortController();
+  private readonly strategy = new WeightedStrategy();
   private instanceId: string;
   private heartbeatTimer?: NodeJS.Timeout;
   private syncTimer?: NodeJS.Timeout;
@@ -75,7 +78,6 @@ export class RegistryClientService implements AfterApplicationBootstrap, OnModul
   private registrationRetryTimer?: NodeJS.Timeout;
   private isHeartbeating = false;
   private registrationStarted = false;
-  private roundRobinCounter = new Map<string, number>(); // 为每个服务维护一个轮询计数
   private cache?: { services: Map<string, ServiceInstance[]>; expiresAt: number };
 
   constructor(
@@ -114,8 +116,7 @@ export class RegistryClientService implements AfterApplicationBootstrap, OnModul
     this.registrationStarted = true;
     // 注册自己
     await this.registerWithRetry();
-    if (!this.registrationStarted) return;
-    await this.startServiceSync();
+    if (this.registrationStarted) await this.startServiceSync();
   }
 
   async onModuleDestroy() {
@@ -290,8 +291,9 @@ export class RegistryClientService implements AfterApplicationBootstrap, OnModul
         throw new Error('Invalid registry service list');
       }
 
+      const services = new Map(Object.entries(snapshot.data));
       this.cache = {
-        services: new Map(Object.entries(snapshot.data)),
+        services,
         expiresAt: performance.now() + this.syncInterval * DISCOVERY_CACHE_MAX_AGE_INTERVALS,
       };
       this.lastSyncAt = Date.now();
@@ -335,25 +337,22 @@ export class RegistryClientService implements AfterApplicationBootstrap, OnModul
     }));
   }
 
-  getInstance(
+  getInstance(serviceName: string): ServiceInstance | null {
+    return this.selectInstance(serviceName);
+  }
+
+  /** 重试优先选择未尝试的实例。权重为零的实例始终排除。 */
+  selectInstance(
     serviceName: string,
-    strategy: 'random' | 'roundRobin' = 'random',
+    { requireFresh = false, tried }: { requireFresh?: boolean; tried?: ReadonlySet<string> } = {},
   ): ServiceInstance | null {
-    const instances = this.getInstances(serviceName);
-    if (!instances.length) return null;
-
-    if (strategy === 'random') {
-      return instances[Math.floor(Math.random() * instances.length)];
-    }
-
-    if (strategy === 'roundRobin') {
-      const counter = this.roundRobinCounter.get(serviceName) ?? 0;
-      const instance = instances[counter % instances.length];
-      this.roundRobinCounter.set(serviceName, counter + 1);
-      return instance;
-    }
-
-    return instances[0];
+    const eligible = this.getInstances(serviceName, { requireFresh }).filter(
+      (instance) => instance.weight !== 0,
+    );
+    const untried = tried?.size
+      ? eligible.filter((instance) => !tried.has(ServiceAddressUtil.instanceUrl(instance)))
+      : eligible;
+    return this.strategy.select(untried.length ? untried : eligible);
   }
 }
 

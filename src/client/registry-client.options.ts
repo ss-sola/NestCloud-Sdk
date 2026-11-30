@@ -23,6 +23,8 @@ export interface ServiceInstance {
   /** 新实例广播的调用地址。旧注册记录只包含 host 和 port。 */
   baseUrl?: string;
   group?: string;
+  /** 注册中心提供的管理员权重。旧发现响应可以缺少此字段。 */
+  weight?: number;
   metadata?: Record<string, any>;
   lastHeartbeat: number;
 }
