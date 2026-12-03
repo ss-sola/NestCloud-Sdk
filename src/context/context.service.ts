@@ -11,6 +11,7 @@ export const asyncLocalStorage = new AsyncLocalStorage<{
   req?: AccountSessionRequest;
   res?: Response;
   span: Span;
+  methodTrace?: boolean;
   operation?: { key: string; claimed: boolean };
 }>();
 
@@ -79,6 +80,11 @@ export class ContextService {
   static getTraceHeaders(): Record<string, string> {
     const span = asyncLocalStorage.getStore()?.span;
     return span ? RequestTraceUtil.headers(span) : {};
+  }
+
+  static getMethodTraceParentId(): string | undefined {
+    const store = asyncLocalStorage.getStore();
+    return store?.methodTrace ? store.span.spanContext().spanId : undefined;
   }
 
   static createOutboundTrace(name = 'remote.attempt') {

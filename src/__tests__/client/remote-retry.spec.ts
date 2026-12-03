@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { Logger } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfigKeys } from '../../config/keys';
 import { ContextService } from '../../context/context.service';
@@ -33,6 +34,22 @@ class ItemsClient extends RemoteClientBase {
   @RemoteCall('https://example.invalid:8443/foreign', 'POST', { retry: 'idempotent-write' })
   foreign(): Promise<unknown> {
     return this.self.foreign();
+  }
+}
+
+@RemoteService({ name: 'items', url: 'https://fake-user:fake-pass@items.invalid:8443/api' })
+class TraceAddressClient extends RemoteClientBase {
+  @RemoteCall('/items/:id?token=mock-relative#relative-fragment', 'GET')
+  relative(input: { id: number }): Promise<unknown> {
+    return this.self.relative(input);
+  }
+
+  @RemoteCall(
+    'https://fake-user:fake-pass@external.invalid/items/:id?token=mock-absolute#absolute-fragment',
+    'GET',
+  )
+  absolute(input: { id: number }): Promise<unknown> {
+    return this.self.absolute(input);
   }
 }
 
@@ -101,6 +118,104 @@ describe('远程调用重试', () => {
     await expect(client.create({ name: 'test' })).rejects.toThrow('状态码: 503');
     expect(request).toHaveBeenCalledTimes(1);
     expect(request.mock.calls[0][0].headers!['Idempotency-Key']).toBeTruthy();
+  });
+
+  it('标记方法内部的 RPC 完成记录保留显式父节点', async () => {
+    const parentSpanId = 'a49859ec623b429d';
+    const methodParent = vi.spyOn(ContextService, 'getMethodTraceParentId');
+    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const request = vi
+      .spyOn(axios, 'request')
+      .mockResolvedValueOnce(success)
+      .mockResolvedValueOnce(success)
+      .mockRejectedValueOnce(disconnected);
+
+    await client.send();
+    expect(log).not.toHaveBeenCalled();
+
+    methodParent.mockReturnValue(parentSpanId);
+    await client.send();
+    await expect(client.send()).rejects.toThrow('远程调用无响应');
+    const spanIds = request.mock.calls.map(([options]) =>
+      String(options.headers?.traceparent).split('-').at(2),
+    );
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        traceMethodRpc: true,
+        parentSpanId,
+        spanId: spanIds[1],
+        startedAtMs: expect.any(Number),
+        outcome: 'succeeded',
+      }),
+    );
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        traceMethodRpc: true,
+        parentSpanId,
+        spanId: spanIds[2],
+        outcome: 'failed',
+      }),
+    );
+
+    log.mockImplementationOnce(() => {
+      throw new Error('log transport unavailable');
+    });
+    request.mockResolvedValueOnce(success);
+    await expect(client.send()).resolves.toEqual(success.data);
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it('标记方法的 RPC 日志保留路由模板，且不记录 URL 凭据、查询或片段', async () => {
+    config.set(ConfigKeys.NodeEnv, 'development');
+    const traceClient = new TraceAddressClient();
+    const methodParent = vi
+      .spyOn(ContextService, 'getMethodTraceParentId')
+      .mockReturnValue('a49859ec623b429d');
+    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const debug = vi.spyOn(Logger.prototype, 'debug').mockImplementation(() => undefined);
+    const request = vi
+      .spyOn(axios, 'request')
+      .mockResolvedValueOnce(success)
+      .mockRejectedValueOnce(disconnected)
+      .mockResolvedValueOnce(success);
+
+    await expect(traceClient.relative({ id: 37 })).resolves.toEqual(success.data);
+    await expect(traceClient.absolute({ id: 41 })).rejects.toThrow('远程调用无响应');
+
+    expect(request.mock.calls.map(([options]) => options.url)).toEqual([
+      'https://fake-user:fake-pass@items.invalid:8443/api/items/37?token=mock-relative#relative-fragment',
+      'https://fake-user:fake-pass@external.invalid/items/41?token=mock-absolute#absolute-fragment',
+    ]);
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: 'https://items.invalid:8443/api',
+        route: '/items/:id',
+        outcome: 'succeeded',
+      }),
+    );
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: 'https://external.invalid',
+        route: 'https://external.invalid/items/:id',
+        outcome: 'failed',
+      }),
+    );
+    expect(
+      JSON.stringify([...log.mock.calls, ...warn.mock.calls, ...debug.mock.calls]),
+    ).not.toMatch(
+      /fake-user|fake-pass|mock-relative|mock-absolute|relative-fragment|absolute-fragment/,
+    );
+
+    methodParent.mockReturnValue(undefined);
+    await traceClient.relative({ id: 37 });
+    expect(debug).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: 'https://fake-user:fake-pass@items.invalid:8443/api',
+        route: '/items/:id?token=mock-relative#relative-fragment',
+      }),
+    );
   });
 
   it('显式步骤键用于已保护的写和单次异步 RPC', async () => {
