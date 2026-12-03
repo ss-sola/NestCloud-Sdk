@@ -209,6 +209,7 @@ describe('服务注册与发现', () => {
       authenticated,
     );
     expect(axios.get).toHaveBeenCalledWith(`${listingUrl}/all`, authenticated);
+    expect(axios.get).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(heartbeatInterval);
     expect(axios.post).toHaveBeenCalledWith(
       `${listingUrl}/heartbeat/${instanceId}`,
@@ -304,7 +305,9 @@ describe('服务注册与发现', () => {
     expect(axios.request).toHaveBeenCalledTimes(1);
 
     vi.mocked(axios.get).mockResolvedValue({
-      data: { files: [{ ...records[0], baseUrl: 'https://files.internal/new-api' }] },
+      data: {
+        files: [{ ...records[0], baseUrl: 'https://files.internal/new-api' }],
+      },
     });
     await vi.advanceTimersByTimeAsync(SYNC_INTERVAL);
     await client.detail({ id: 7 });
@@ -315,7 +318,11 @@ describe('服务注册与发现', () => {
 
   it('无有效快照时报告发现暂不可用，成功同步空列表时清除旧实例', async () => {
     vi.useFakeTimers();
-    vi.mocked(axios.get).mockResolvedValueOnce({ data: { data: { files: [{}] } } });
+    let discoveryAttempts = 0;
+    vi.mocked(axios.get).mockImplementation(async () => {
+      const files = discoveryAttempts++ === 0 ? [{}] : records;
+      return { data: { files } };
+    });
     const client = await start();
 
     await expect(client.detail({ id: 7 })).rejects.toMatchObject({ status: 503 });
@@ -327,6 +334,65 @@ describe('服务注册与发现', () => {
     await vi.advanceTimersByTimeAsync(SYNC_INTERVAL);
     await expect(client.detail({ id: 7 })).rejects.toThrow('未发现可用的服务实例: files');
     expect(axios.request).toHaveBeenCalledTimes(1);
+  });
+
+  it('两个选址入口按发现权重分配，缓存刷新后使用新权重', async () => {
+    vi.useFakeTimers();
+    records.push(
+      { id: 'a', name: 'files', host: '10.0.0.7', port: 3300, lastHeartbeat: 1, weight: 80 },
+      { id: 'b', name: 'files', host: '10.0.0.8', port: 3300, lastHeartbeat: 1, weight: 20 },
+      { id: 'c', name: 'files', host: '10.0.0.9', port: 3300, lastHeartbeat: 1, weight: 0 },
+    );
+    const client = await start();
+    const registry = app!.get(RegistryClientService);
+
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.79);
+    expect(registry.getInstance('files')?.id).toBe('a');
+    random.mockReturnValue(0.8);
+    await client.detail({ id: 7 });
+    expect(axios.request).toHaveBeenLastCalledWith(
+      expect.objectContaining({ url: expect.stringContaining('10.0.0.8') }),
+    );
+
+    records[0].weight = 20;
+    records[1].weight = 80;
+    await vi.advanceTimersByTimeAsync(SYNC_INTERVAL);
+    random.mockReturnValue(0.25);
+    expect(registry.getInstance('files')?.id).toBe('b');
+
+    const tried = new Set(['http://10.0.0.7:3300', 'http://10.0.0.8:3300']);
+    expect(registry.selectInstance('files', { tried })?.id).toBe('b');
+
+    records[0].weight = records[1].weight = 0;
+    await vi.advanceTimersByTimeAsync(SYNC_INTERVAL);
+    expect(registry.getInstance('files')).toBeNull();
+    await expect(client.detail({ id: 7 })).rejects.toThrow('未发现可用的服务实例: files');
+    expect(axios.request).toHaveBeenCalledTimes(1);
+  });
+
+  it('旧注册中心缺少权重时按 100 选址，原始发现记录保持不变', async () => {
+    records.push(
+      {
+        id: 'legacy',
+        name: 'files',
+        host: '10.0.0.7',
+        port: 3300,
+        lastHeartbeat: 1,
+        metadata: { weight: 0 },
+      },
+      { id: 'current', name: 'files', host: '10.0.0.8', port: 3300, lastHeartbeat: 2, weight: 100 },
+    );
+    const client = await start();
+    const registry = app!.get(RegistryClientService);
+    expect(registry.getInstances('files')[0].weight).toBeUndefined();
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.49);
+    expect(registry.getInstance('files')?.id).toBe('legacy');
+
+    random.mockReturnValue(0.5);
+    await client.detail({ id: 7 });
+    expect(axios.request).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ url: 'http://10.0.0.8:3300/file/detail?id=7' }),
+    );
   });
 
   it('服务启动配置接受 HTTPS 前缀并拒绝将查询参数配置为基础路径', () => {

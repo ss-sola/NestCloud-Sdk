@@ -4,7 +4,7 @@ import { ConfigKeys } from '../../config/keys';
 import { ContextService } from '../../context/context.service';
 import { RemoteCall } from '../../http/remote-call.decorator';
 import { RemoteClientBase } from '../../http/remote-client.base';
-import { LB_Type, RemoteService } from '../../http/remote-service.decorator';
+import { RemoteService } from '../../http/remote-service.decorator';
 import { RemoteRetryPolicy } from '../../http/remote-retry.policy';
 import { REMOTE_RETRY_BUDGET_MS } from '../../constants/remote-retry.constants';
 
@@ -13,7 +13,7 @@ vi.mock('../../config-center', () => ({
   getConfig: (key: string, fallback?: unknown) => config.get(key) ?? fallback,
 }));
 
-@RemoteService({ name: 'items', lb: LB_Type.ROUND_ROBIN })
+@RemoteService('items')
 class ItemsClient extends RemoteClientBase {
   @RemoteCall('/items', 'POST', { retry: 'idempotent-write' })
   create(input: { name: string }): Promise<unknown> {
@@ -47,12 +47,15 @@ describe('远程调用重试', () => {
     config.clear();
     config.set(ConfigKeys.NodeEnv, 'production');
     config.set(ConfigKeys.RemoteWriteRetryEnabled, true);
+    const targets = [
+      { id: 'first', host: 'first.internal', port: 3100 },
+      { id: 'second', host: 'second.internal', port: 3100 },
+    ];
     client = Object.assign(new ItemsClient(), {
       registryClient: {
-        getInstances: () => [
-          { id: 'first', host: 'first.internal', port: 3100 },
-          { id: 'second', host: 'second.internal', port: 3100 },
-        ],
+        selectInstance: (_serviceName: string, { tried }: { tried?: ReadonlySet<string> }) =>
+          targets.find((target) => !tried?.has(`http://${target.host}:${target.port}`)) ??
+          targets[0],
       },
     });
     vi.spyOn(ContextService, 'getOptionalReq').mockReturnValue({

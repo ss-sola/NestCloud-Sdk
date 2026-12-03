@@ -3,19 +3,12 @@ import axios from 'axios';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { getRemoteCallMetadata } from './remote-call.decorator';
-import {
-  getRemoteServiceMeta,
-  LB_Type,
-  type RemoteServiceOptions,
-} from './remote-service.decorator';
+import { getRemoteServiceMeta, type RemoteServiceOptions } from './remote-service.decorator';
 import { RemoteRetryPolicy } from './remote-retry.policy';
 import { ContextService } from '../context/context.service';
 import { ProjectException, RemoteException } from '@/exception/global.exception';
 import { DEFAULT_REMOTE_TIMEOUT } from '@/constants/http.constants';
 import { RegistryClientService } from '@/client/registry-client.service';
-import { LoadBalanceStrategy } from './strategy/lb.strategy';
-import { RandomStrategy } from './strategy/lb.random';
-import { RoundRobinStrategy } from './strategy/lb.round-robin';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { z } from 'zod';
 import { getConfig } from '@/config-center';
@@ -24,14 +17,12 @@ import { AxiosError, Method } from 'axios';
 import { ResponseUtil } from '@/util/response.util';
 import { ServiceAddressUtil } from '@/util/service-address.util';
 import { PRODUCTION_NODE_ENV } from '@/constants/registry.constants';
-import type { ServiceInstance } from '@/client/registry-client.options';
 
 const logger = new Logger('RemoteClientBase');
 
 @Injectable()
 export class RemoteClientBase {
   self: this;
-  private lbStrategy!: LoadBalanceStrategy;
 
   @Optional()
   @Inject(RegistryClientService)
@@ -42,8 +33,7 @@ export class RemoteClientBase {
   }
   _initProxy<T extends object>(instance: T): T {
     const service = getRemoteServiceMeta(instance);
-    const { name, url: fixedUrl, lb } = service;
-    this.lbStrategy = initLbalanceStrategy(lb);
+    const { name, url: fixedUrl } = service;
     if (!name && !fixedUrl) throw new ProjectException(`@RemoteService 必须指定 name 或 url`);
 
     return new Proxy(instance, {
@@ -80,6 +70,11 @@ export class RemoteClientBase {
     else if (operationKey && !call.retry) headers['x-operation-id'] = operationKey;
     const fixedBase =
       getConfig<string>(ConfigKeys.NodeEnv, '', false) !== PRODUCTION_NODE_ENV && service.url;
+    const getBase = absolute
+      ? () => ''
+      : fixedBase
+        ? () => fixedBase
+        : this.createServiceUrlSelector(service.name!);
     const tried = new Set<string>();
     const timeout =
       call.timeout === 0
@@ -91,7 +86,7 @@ export class RemoteClientBase {
     let lastError: unknown;
     let limits = policy.requestLimits(timeout);
     for (let attempt = 1; limits; attempt += 1) {
-      const base = absolute ? '' : fixedBase || this.getServiceUrl(service.name!, tried);
+      const base = getBase(tried);
       tried.add(base);
       url = (absolute ? finalPath : ServiceAddressUtil.join(base, finalPath)) + (queryString ?? '');
       const trace = ContextService.createOutboundTrace(
@@ -149,27 +144,17 @@ export class RemoteClientBase {
   }
 
   getServiceUrl(serviceName: string, tried?: ReadonlySet<string>): string {
-    if (!this.registryClient)
-      throw new ProjectException(`未配置服务注册客户端，无法使用服务发现功能`);
-    const instances = this.registryClient.getInstances(serviceName, { requireFresh: true });
-
-    if (!instances || instances.length === 0) {
-      throw new RemoteException(`未发现可用的服务实例: ${serviceName}`);
-    }
-
-    const available = tried?.size
-      ? instances.filter((instance) => !tried.has(RemoteClientBase.instanceUrl(instance)))
-      : instances;
-    const instance = this.lbStrategy.select(available.length ? available : instances, serviceName);
-    if (!instance) {
-      throw new RemoteException(`负载均衡未选到实例: ${serviceName}`);
-    }
-
-    return RemoteClientBase.instanceUrl(instance);
+    return this.createServiceUrlSelector(serviceName)(tried);
   }
 
-  private static instanceUrl(instance: ServiceInstance): string {
-    return instance.baseUrl ?? ServiceAddressUtil.httpOrigin(instance.host, instance.port);
+  private createServiceUrlSelector(serviceName: string) {
+    const registryClient = this.registryClient;
+    if (!registryClient) throw new ProjectException(`未配置服务注册客户端，无法使用服务发现功能`);
+    return (tried?: ReadonlySet<string>): string => {
+      const instance = registryClient.selectInstance(serviceName, { requireFresh: true, tried });
+      if (!instance) throw new RemoteException(`未发现可用的服务实例: ${serviceName}`);
+      return ServiceAddressUtil.instanceUrl(instance);
+    };
   }
   async safeCall<T>(
     remoteCall: Promise<ResponseUtil<T>>,
@@ -285,17 +270,6 @@ function filterForwardHeaders(
     }
   }
   return filtered as Record<string, string | string[]>;
-}
-
-function initLbalanceStrategy(lb?: LB_Type) {
-  switch (lb) {
-    case LB_Type.RANDOM:
-      return new RandomStrategy();
-    case LB_Type.ROUND_ROBIN:
-      return new RoundRobinStrategy();
-    default:
-      return new RandomStrategy();
-  }
 }
 
 export function handleAxiosError(error: AxiosError, method: Method, url: string): never {
