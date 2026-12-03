@@ -16,6 +16,7 @@ export { ServiceAddressUtil } from './util/service-address.util';
 
 export * from './context/context.service';
 export * from './context/global.service';
+export { TraceMethod, type TraceMethodOptions } from './context/trace-method.decorator';
 
 export * from './exception/global.exception';
 

@@ -92,15 +92,20 @@ export class RemoteClientBase {
       const trace = ContextService.createOutboundTrace(
         `${call.method} ${service.name ?? 'remote'}`,
       );
+      const parentSpanId = ContextService.getMethodTraceParentId();
+      const absoluteOrigin = absolute ? new URL(url).origin : undefined;
       const logContext = {
         service: service.name,
-        target: absolute ? new URL(url).origin : base,
+        target: absoluteOrigin ?? (parentSpanId ? traceRpcTarget(base) : base),
         method: call.method,
-        route: call.path,
+        route: parentSpanId ? traceRpcRoute(call.path, absoluteOrigin) : call.path,
         attempt,
         traceId: trace.traceId,
         spanId: trace.spanId,
       };
+      const methodTraceContext = parentSpanId
+        ? { traceMethodRpc: true, parentSpanId, startedAtMs: Date.now() }
+        : undefined;
       logger.debug({ ...logContext, message: '开始远程调用' });
       const startedAt = performance.now();
       try {
@@ -114,12 +119,21 @@ export class RemoteClientBase {
           ...limits,
         });
         trace.end();
-        logger.debug({
+        const completed = {
           ...logContext,
           message: '远程调用完成',
           status: response.status,
           durationMs: Math.round(performance.now() - startedAt),
-        });
+        };
+        if (methodTraceContext) {
+          try {
+            logger.log({ ...completed, ...methodTraceContext, outcome: 'succeeded' });
+          } catch {
+            // 已成功的 RPC 不因方法链路日志失败而重试。
+          }
+        } else {
+          logger.debug(completed);
+        }
         return service.res ? response : response.data;
       } catch (error: unknown) {
         trace.end(error);
@@ -127,6 +141,7 @@ export class RemoteClientBase {
         const waitMs = policy.nextDelay(error, attempt);
         logger.warn({
           ...logContext,
+          ...(methodTraceContext && { ...methodTraceContext, outcome: 'failed' }),
           message: '远程调用失败',
           durationMs: Math.round(performance.now() - startedAt),
           retryDelayMs: waitMs,
@@ -165,6 +180,24 @@ export class RemoteClientBase {
     return res;
   }
 }
+
+function traceRpcTarget(base: string): string | undefined {
+  try {
+    const { origin, pathname, protocol } = new URL(base);
+    if (protocol === 'http:' || protocol === 'https:') {
+      return pathname === '/' ? origin : origin + pathname;
+    }
+  } catch {
+    // 不输出无法安全解析的配置地址，也不影响实际请求。
+  }
+}
+
+function traceRpcRoute(template: string, origin?: string): string {
+  const path = template.replace(/^https?:\/\/[^/?#]+/i, '').split(/[?#]/, 1)[0];
+  // 用声明的路由保留占位符，避免记录实际业务参数。
+  return (origin ?? '') + (path || '/');
+}
+
 function validateResponse<T>(data: unknown, schema: z.ZodType<T>): T {
   const result = schema.safeParse(data);
   if (!result.success) {
