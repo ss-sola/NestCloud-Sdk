@@ -2,22 +2,26 @@ import { ModuleRef, NestFactory } from '@nestjs/core';
 
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { AppLogger } from './logger/logger.service';
-import { shouldLogHttpAccess } from './logger/logger.config';
+import { TraceLogger } from './logger/trace-logger';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { trace } from '@opentelemetry/api';
 import { HttpException, HttpStatus, ValidationPipe } from '@nestjs/common';
 import { GlobalExceptionFilter } from './exception/global.filter';
-import { redactSensitive } from './util/common.util';
 import { register } from './register';
 import { IOptions } from './type';
 import { setOptions } from './config-center/options';
 import { getConfig, initConfigCenter } from './config-center';
 import { ConfigKeys } from './config/keys';
 import { ContextService } from './context/context.service';
+import { RequestTraceUtil } from './context/request-trace.util';
 import { NextFunction, Request, Response } from 'express';
 import { AfterAppBootstrapRunner } from './ext/after-application-bootstrap.runner';
 import { GlobalStore } from './context/global.service';
 import { readSessionOptions } from './session/session.config';
 import { createRedisSession } from './session/redis-session';
 import { ProcessMetricsEndpoint } from './monitor/process-metrics.endpoint';
+
+const accessLogger = new TraceLogger('HttpAccess');
 
 export async function bootstrap(options: IOptions) {
   const logger = new AppLogger();
@@ -29,8 +33,6 @@ export async function bootstrap(options: IOptions) {
     const port = getConfig<number>(ConfigKeys.Port);
     const globalPrefix = getConfig<string>(ConfigKeys.GlobalPrefix, '', false);
     const pattern = getConfig<string>(ConfigKeys.Pattern, undefined, false) || undefined;
-    const consoleLogLevel = getConfig<string>(ConfigKeys.ConsoleLogLevel, 'info', false);
-    const enableHttpAccessLog = shouldLogHttpAccess(consoleLogLevel);
     const normalizedGlobalPrefix = globalPrefix ? `/${globalPrefix.replace(/^\/+|\/+$/g, '')}` : '';
 
     const dynamicModule = await register(options.AppModule, pattern);
@@ -55,42 +57,34 @@ export async function bootstrap(options: IOptions) {
       await options.configureApp(app);
     }
 
-    app.use((req: Request, res: Response, next: NextFunction) => {
-      if (!enableHttpAccessLog) {
-        next();
-        return;
-      }
+    if (options.http?.accessLog !== false) {
+      app.use((req: Request, res: Response, next: NextFunction) => {
+        const startedAtMs = Date.now();
+        res.once(
+          'finish',
+          AsyncLocalStorage.bind(() => {
+            const requestPath = req.originalUrl.split('?')[0] || req.originalUrl;
+            const routePath = req.route?.path;
+            if (
+              (normalizedGlobalPrefix && !requestPath.startsWith(normalizedGlobalPrefix)) ||
+              typeof routePath !== 'string'
+            )
+              return;
 
-      const startedAt = Date.now();
-      const trace = ContextService.getTrace();
-      res.on('finish', () => {
-        const requestPath = req.originalUrl.split('?')[0] || req.originalUrl;
-        if (
-          (normalizedGlobalPrefix && !requestPath.startsWith(normalizedGlobalPrefix)) ||
-          !req.route?.path
-        ) {
-          return;
-        }
-
-        const durationMs = Date.now() - startedAt;
-        logger.debug(
-          {
-            ...trace,
-            method: req.method,
-            url: req.originalUrl,
-            routePath: req.route.path,
-            params: redactSensitive(req.params),
-            query: redactSensitive(req.query),
-            body: redactSensitive(req.body || {}),
-            ip: req.ip,
-            status: res.statusCode,
-            durationMs,
-          },
-          'HttpAccess',
+            const parent = trace.getSpanContext(RequestTraceUtil.incomingContext(req.headers));
+            accessLogger.log({
+              method: req.method,
+              routePath,
+              status: res.statusCode,
+              startedAtMs,
+              durationMs: Date.now() - startedAtMs,
+              parentSpanId: parent?.spanId,
+            });
+          }),
         );
+        next();
       });
-      next();
-    });
+    }
     app.useGlobalFilters(new GlobalExceptionFilter());
     app.useGlobalPipes(
       new ValidationPipe({

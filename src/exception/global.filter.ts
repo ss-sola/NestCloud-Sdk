@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { redactSensitive } from '../util/common.util';
+import { TraceLogger } from '../logger/trace-logger';
 
 /**
  * @Description: 全局异常处理器
@@ -17,6 +18,7 @@ import { redactSensitive } from '../util/common.util';
 @Catch()
 export class GlobalExceptionFilter implements ExceptionFilter<HttpException> {
   private readonly logger: Logger = new Logger(GlobalExceptionFilter.name);
+  private readonly traceLogger = new TraceLogger(GlobalExceptionFilter.name);
 
   catch(exception: HttpException, host: ArgumentsHost) {
     const ctx = host.switchToHttp();
@@ -44,6 +46,12 @@ export class GlobalExceptionFilter implements ExceptionFilter<HttpException> {
     } catch (e: unknown) {
       response.status(500).json(ResponseUtil.error(exception?.message, 500));
     } finally {
+      this.traceLogger.log({
+        method: request.method,
+        routePath: typeof request.route?.path === 'string' ? request.route.path : undefined,
+        status: response.statusCode ?? status,
+        outcome: 'failed',
+      });
       const obj = {
         url: request.originalUrl,
         method: request.method,

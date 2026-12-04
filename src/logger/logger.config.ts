@@ -31,9 +31,9 @@ function createConsoleTransport(level: ConsoleLogLevel) {
 const fileFormat = winston.format.printf(({ level, message, timestamp, context }) => {
   return `[${timestamp}] ${level.toUpperCase()} ${context ? `[${context}]` : ''} ${message}`;
 });
-function levelFilter(level: string) {
+function levelFilter(level: string, traceOnly: boolean) {
   return winston.format((info) => {
-    return info.level === level ? info : false;
+    return info.level === level && (info.traceLogEntry === true) === traceOnly ? info : false;
   })();
 }
 
@@ -42,18 +42,19 @@ const errorTransport = createDailyRotateTransport('error');
 const warnTransport = createDailyRotateTransport('warn');
 const infoTransport = createDailyRotateTransport('info');
 const debugTransport = createDailyRotateTransport('debug');
+const traceTransport = createDailyRotateTransport('info', true);
 // 通用的文件 transport 生成函数
-function createDailyRotateTransport(level: string): DailyRotateFile {
+function createDailyRotateTransport(level: string, traceOnly = false): DailyRotateFile {
   return new DailyRotateFile({
     level,
     dirname: logDir,
-    filename: `%DATE%-${level}.log`,
+    filename: `%DATE%-${traceOnly ? 'trace' : level}.log`,
     datePattern: 'YYYY-MM-DD',
     zippedArchive: false,
     maxSize: undefined,
     maxFiles: '30d',
     format: winston.format.combine(
-      levelFilter(level), // 👈 添加过滤器
+      levelFilter(level, traceOnly),
       winston.format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
       fileFormat,
     ),
@@ -106,12 +107,6 @@ export function normalizeConsoleLogLevel(value?: string): ConsoleLogLevel {
   return 'debug';
 }
 
-/** 判断当前日志级别是否允许输出 debug 访问日志。 */
-export function shouldLogHttpAccess(value?: string): boolean {
-  const normalized = normalizeConsoleLogLevel(value);
-  return normalized === 'debug' || normalized === 'verbose';
-}
-
 export function createWinstonConfig(
   consoleLevel?: string,
   enableConsole = true,
@@ -125,6 +120,7 @@ export function createWinstonConfig(
       infoTransport,
       warnTransport,
       debugTransport,
+      traceTransport,
     ],
     silent: false,
     exitOnError: false,

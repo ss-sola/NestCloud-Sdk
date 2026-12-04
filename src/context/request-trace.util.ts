@@ -22,8 +22,11 @@ export class RequestTraceUtil {
   private static readonly fallback = new TracerProvider().getTracer(TRACER_NAME);
 
   static receive(headers: IncomingHttpHeaders, name: string, kind = SpanKind.SERVER): Span {
-    const parent = this.propagator.extract(ROOT_CONTEXT, headers, defaultTextMapGetter);
-    return this.start(name, kind, parent);
+    return this.start(name, kind, this.incomingContext(headers));
+  }
+
+  static incomingContext(headers: IncomingHttpHeaders): Context {
+    return this.propagator.extract(ROOT_CONTEXT, headers, defaultTextMapGetter);
   }
 
   static start(name: string, kind: SpanKind, parent: Context): Span {

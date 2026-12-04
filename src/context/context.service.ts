@@ -1,6 +1,14 @@
 import { AsyncLocalStorage } from 'async_hooks';
 import { createHash } from 'node:crypto';
-import { context, SpanKind, type Span } from '@opentelemetry/api';
+import {
+  context,
+  INVALID_SPAN_CONTEXT,
+  isSpanContextValid,
+  ROOT_CONTEXT,
+  SpanKind,
+  trace,
+  type Span,
+} from '@opentelemetry/api';
 import { Request, Response } from 'express';
 import { ContextExpectation } from '@/exception/global.exception';
 import { AccountSessionRequest, CurrentAccountRecord } from '@/system-auth/system-auth.types';
@@ -11,6 +19,8 @@ export const asyncLocalStorage = new AsyncLocalStorage<{
   req?: AccountSessionRequest;
   res?: Response;
   span: Span;
+  execution?: 'http' | 'queue';
+  queueConsumer?: { propagated: boolean; legacy: boolean };
   methodTrace?: boolean;
   operation?: { key: string; claimed: boolean };
 }>();
@@ -23,7 +33,8 @@ export class ContextService {
       http ? `HTTP ${req.method}` : 'queue.consume',
       http ? SpanKind.SERVER : SpanKind.CONSUMER,
     );
-    const run = () => asyncLocalStorage.run({ req, res, span }, fn);
+    const run = () =>
+      asyncLocalStorage.run({ req, res, span, execution: http ? 'http' : undefined }, fn);
     if (!http) return this.runUntilSettled(span, run);
 
     res.setHeader('x-trace-id', span.spanContext().traceId);
@@ -42,6 +53,45 @@ export class ContextService {
     return context.with(RequestTraceUtil.contextOf(span), run);
   }
 
+  /** 为 BullMQ 处理器恢复应用请求头，优先使用经原生遥测传递的消费者 span。 */
+  static withQueueJob<T>(
+    headers: Request['headers'] | undefined,
+    fn: () => T,
+    useActiveTelemetry = false,
+  ): T {
+    const req = { headers: headers ?? {} } as AccountSessionRequest;
+    const res = {} as Response;
+    const active = asyncLocalStorage.getStore();
+    const consumer = active?.queueConsumer;
+    let parent = ROOT_CONTEXT;
+    try {
+      parent = RequestTraceUtil.incomingContext(req.headers);
+    } catch {
+      // 无效的旧传播头不影响正常消费。
+    }
+    if (
+      active &&
+      consumer &&
+      ((useActiveTelemetry && consumer.propagated) ||
+        (!consumer.propagated &&
+          !trace.getSpanContext(parent) &&
+          isSpanContextValid(active.span.spanContext())))
+    ) {
+      return asyncLocalStorage.run({ ...active, req, res, execution: 'queue' }, fn);
+    }
+
+    if (consumer) consumer.legacy = true;
+    let span: Span;
+    try {
+      span = RequestTraceUtil.start('queue.consume', SpanKind.CONSUMER, parent);
+    } catch {
+      span = trace.wrapSpanContext(INVALID_SPAN_CONTEXT);
+    }
+    return this.runUntilSettled(span, () =>
+      asyncLocalStorage.run({ req, res, span, execution: 'queue' }, fn),
+    );
+  }
+
   /** 定时任务或无入站请求的调用也为全部尝试保留同一个根链路。 */
   static withTrace<T>(fn: () => T): T {
     if (asyncLocalStorage.getStore()) return fn();
@@ -55,20 +105,28 @@ export class ContextService {
       if (result instanceof Promise) {
         return result.then(
           (value) => {
-            span.end();
+            this.endContextSpan(span);
             return value;
           },
           (error) => {
-            RequestTraceUtil.end(span, error);
+            this.endContextSpan(span, error);
             throw error;
           },
         ) as T;
       }
-      span.end();
+      this.endContextSpan(span);
       return result;
     } catch (error) {
-      RequestTraceUtil.end(span, error);
+      this.endContextSpan(span, error);
       throw error;
+    }
+  }
+
+  private static endContextSpan(span: Span, error?: unknown): void {
+    try {
+      RequestTraceUtil.end(span, error);
+    } catch {
+      // 遥测故障不改变应用结果。
     }
   }
 
@@ -84,7 +142,9 @@ export class ContextService {
 
   static getMethodTraceParentId(): string | undefined {
     const store = asyncLocalStorage.getStore();
-    return store?.methodTrace ? store.span.spanContext().spanId : undefined;
+    if (!store?.methodTrace && store?.execution !== 'queue') return;
+    const identity = store.span.spanContext();
+    return isSpanContextValid(identity) ? identity.spanId : undefined;
   }
 
   static createOutboundTrace(name = 'remote.attempt') {

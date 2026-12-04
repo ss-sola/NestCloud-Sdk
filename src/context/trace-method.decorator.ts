@@ -1,10 +1,16 @@
 import 'reflect-metadata';
 import { types } from 'node:util';
-import { Logger } from '@nestjs/common';
-import { context, SpanKind, SpanStatusCode, type Span } from '@opentelemetry/api';
+import {
+  context,
+  isSpanContextValid,
+  SpanKind,
+  SpanStatusCode,
+  type Span,
+} from '@opentelemetry/api';
 import { asyncLocalStorage } from './context.service';
 import { RequestTraceUtil } from './request-trace.util';
 import { TraceMethodDetailsUtil } from './trace-method-details.util';
+import { TraceLogger } from '../logger/trace-logger';
 
 export interface TraceMethodOptions<Args extends unknown[] = unknown[], Result = unknown> {
   name?: string;
@@ -12,12 +18,12 @@ export interface TraceMethodOptions<Args extends unknown[] = unknown[], Result =
   output?: (result: Result) => unknown;
 }
 
-const LOGGER = new Logger('TraceMethod');
+const LOGGER = new TraceLogger('TraceMethod');
 const MAX_NAME_LENGTH = 100;
 
 type Method<Args extends unknown[]> = (this: unknown, ...args: Args) => unknown;
 
-/** 记录正常 HTTP 请求中实际执行的业务方法。入参及出参须由调用方选择可记录字段。 */
+/** 记录 HTTP 请求或显式任务作用域中的业务方法。入参及出参须由调用方选择可记录字段。 */
 export function TraceMethod<Args extends unknown[] = unknown[], Result = unknown>(
   options: TraceMethodOptions<Args, Result> = {},
 ): MethodDecorator {
@@ -32,7 +38,7 @@ export function TraceMethod<Args extends unknown[] = unknown[], Result = unknown
 
     const traced = function (this: unknown, ...args: Args): unknown {
       const store = asyncLocalStorage.getStore();
-      if (!store?.req || typeof store.res?.once !== 'function') {
+      if (!store?.execution || !isSpanContextValid(store.span.spanContext())) {
         return original.apply(this, args);
       }
 
