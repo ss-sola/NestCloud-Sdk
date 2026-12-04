@@ -16,6 +16,7 @@ export { ServiceAddressUtil } from './util/service-address.util';
 
 export * from './context/context.service';
 export * from './context/global.service';
+export { createBullMQTelemetry } from './context/bullmq-telemetry';
 export { TraceMethod, type TraceMethodOptions } from './context/trace-method.decorator';
 
 export * from './exception/global.exception';
@@ -26,6 +27,7 @@ export * from './http/remote-call.decorator';
 
 export * from './logger/logger.service';
 export * from './logger/logger.method';
+export { TraceLogger } from './logger/trace-logger';
 
 export * from './page/page.vo';
 

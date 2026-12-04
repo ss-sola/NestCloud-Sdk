@@ -4,6 +4,7 @@ import { createWinstonConfig } from './logger.config';
 import { getConfig } from '@/config-center';
 import { ConfigKeys } from '@/config/keys';
 import { ContextService } from '@/context/context.service';
+import { TRACE_LOG_ENTRY } from './trace-logger';
 
 type AppLoggerOptions = {
   consoleLevel?: string;
@@ -37,6 +38,14 @@ export class AppLogger implements LoggerService {
   }
 
   log(message: any, context?: string) {
+    if (message && typeof message === 'object' && message[TRACE_LOG_ENTRY] === true) {
+      this.logger.log({
+        level: 'info',
+        traceLogEntry: true,
+        message: this.formatMessage(message, context),
+      });
+      return;
+    }
     this.logger.info(this.formatMessage(message, context));
   }
 

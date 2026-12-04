@@ -17,8 +17,10 @@ import { AxiosError, Method } from 'axios';
 import { ResponseUtil } from '@/util/response.util';
 import { ServiceAddressUtil } from '@/util/service-address.util';
 import { PRODUCTION_NODE_ENV } from '@/constants/registry.constants';
+import { TraceLogger } from '../logger/trace-logger';
 
 const logger = new Logger('RemoteClientBase');
+const traceLogger = new TraceLogger('RemoteClientBase');
 
 @Injectable()
 export class RemoteClientBase {
@@ -92,21 +94,21 @@ export class RemoteClientBase {
       const trace = ContextService.createOutboundTrace(
         `${call.method} ${service.name ?? 'remote'}`,
       );
-      const parentSpanId = ContextService.getMethodTraceParentId();
+      const parentSpanId = ContextService.getTrace()?.spanId;
+      const methodTraceParent = ContextService.getMethodTraceParentId();
       const absoluteOrigin = absolute ? new URL(url).origin : undefined;
       const logContext = {
         service: service.name,
-        target: absoluteOrigin ?? (parentSpanId ? traceRpcTarget(base) : base),
+        target: absoluteOrigin ?? traceRpcTarget(base),
         method: call.method,
-        route: parentSpanId ? traceRpcRoute(call.path, absoluteOrigin) : call.path,
+        route: traceRpcRoute(call.path, absoluteOrigin),
         attempt,
         traceId: trace.traceId,
         spanId: trace.spanId,
+        parentSpanId,
+        startedAtMs: Date.now(),
+        ...(methodTraceParent ? { traceMethodRpc: true } : {}),
       };
-      const methodTraceContext = parentSpanId
-        ? { traceMethodRpc: true, parentSpanId, startedAtMs: Date.now() }
-        : undefined;
-      logger.debug({ ...logContext, message: '开始远程调用' });
       const startedAt = performance.now();
       try {
         const response = await axios.request({
@@ -119,29 +121,21 @@ export class RemoteClientBase {
           ...limits,
         });
         trace.end();
-        const completed = {
+        traceLogger.log({
           ...logContext,
           message: '远程调用完成',
           status: response.status,
           durationMs: Math.round(performance.now() - startedAt),
-        };
-        if (methodTraceContext) {
-          try {
-            logger.log({ ...completed, ...methodTraceContext, outcome: 'succeeded' });
-          } catch {
-            // 已成功的 RPC 不因方法链路日志失败而重试。
-          }
-        } else {
-          logger.debug(completed);
-        }
+          outcome: 'succeeded',
+        });
         return service.res ? response : response.data;
       } catch (error: unknown) {
         trace.end(error);
         lastError = error;
         const waitMs = policy.nextDelay(error, attempt);
-        logger.warn({
+        traceLogger.log({
           ...logContext,
-          ...(methodTraceContext && { ...methodTraceContext, outcome: 'failed' }),
+          outcome: 'failed',
           message: '远程调用失败',
           durationMs: Math.round(performance.now() - startedAt),
           retryDelayMs: waitMs,

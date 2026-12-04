@@ -7,6 +7,8 @@ const {
   timestampMock,
   printfMock,
   loggerErrorMock,
+  loggerInfoMock,
+  loggerWriteMock,
   createLoggerMock,
 } = vi.hoisted(() => {
   const consoleTransportMock = vi.fn(function (this: any, options: unknown) {
@@ -34,8 +36,11 @@ const {
     formatter,
   }));
   const loggerErrorMock = vi.fn();
+  const loggerInfoMock = vi.fn();
+  const loggerWriteMock = vi.fn();
   const createLoggerMock = vi.fn(() => ({
-    info: vi.fn(),
+    info: loggerInfoMock,
+    log: loggerWriteMock,
     error: loggerErrorMock,
     warn: vi.fn(),
     debug: vi.fn(),
@@ -49,6 +54,8 @@ const {
     timestampMock,
     printfMock,
     loggerErrorMock,
+    loggerInfoMock,
+    loggerWriteMock,
     createLoggerMock,
   };
 });
@@ -69,12 +76,9 @@ vi.mock('winston-daily-rotate-file', () => ({
   default: dailyRotateFileMock,
 }));
 
-import {
-  createWinstonConfig,
-  normalizeConsoleLogLevel,
-  shouldLogHttpAccess,
-} from '../../logger/logger.config';
+import { createWinstonConfig, normalizeConsoleLogLevel } from '../../logger/logger.config';
 import { AppLogger } from '../../logger/logger.service';
+import { TRACE_LOG_ENTRY } from '../../logger/trace-logger';
 
 describe('logger.config', () => {
   beforeEach(() => {
@@ -88,19 +92,47 @@ describe('logger.config', () => {
     expect(normalizeConsoleLogLevel()).toBe('debug');
   });
 
-  it('should only enable http access logs at debug or verbose level', () => {
-    expect(shouldLogHttpAccess('debug')).toBe(true);
-    expect(shouldLogHttpAccess('verbose')).toBe(true);
-    expect(shouldLogHttpAccess('info')).toBe(false);
-  });
-
   it('should build winston config with or without console transport', () => {
     const withConsole = createWinstonConfig('INFO', true);
     const withoutConsole = createWinstonConfig(undefined, false);
 
     expect(consoleTransportMock).toHaveBeenCalledWith(expect.objectContaining({ level: 'info' }));
-    expect(withConsole.transports).toHaveLength(5);
-    expect(withoutConsole.transports).toHaveLength(4);
+    expect(withConsole.transports).toHaveLength(6);
+    expect(withoutConsole.transports).toHaveLength(5);
+  });
+
+  it('routes only branded INFO events to the trace file transport', () => {
+    loggerInfoMock.mockClear();
+    loggerWriteMock.mockClear();
+    const logger = new AppLogger({ enableConsole: false });
+    logger.log({ traceLogEntry: true, message: 'normal application log' }, 'Business');
+    logger.log({ [TRACE_LOG_ENTRY]: true, status: 500 }, 'ServiceRequestLog');
+
+    expect(loggerInfoMock).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Business'));
+    expect(loggerWriteMock).toHaveBeenCalledExactlyOnceWith({
+      level: 'info',
+      traceLogEntry: true,
+      message: '[ServiceRequestLog] {"status":500}',
+    });
+    type TransportOptions = {
+      filename: string;
+      format: { args: { transformer: (entry: object) => unknown }[] };
+    };
+    const transports = createWinstonConfig('info', false).transports as unknown as {
+      options: TransportOptions;
+    }[];
+    const configs = transports.map(({ options }) => options);
+    const traceFilter = configs.find(({ filename }) => filename.endsWith('-trace.log'))!.format
+      .args[0].transformer;
+    const infoFilter = configs.find(({ filename }) => filename.endsWith('-info.log'))!.format
+      .args[0].transformer;
+    const traceEntry = { level: 'info', traceLogEntry: true };
+    const ordinaryEntry = { level: 'info' };
+    expect(traceFilter(traceEntry)).toBe(traceEntry);
+    expect(traceFilter(ordinaryEntry)).toBe(false);
+    expect(traceFilter({ ...traceEntry, level: 'error' })).toBe(false);
+    expect(infoFilter(ordinaryEntry)).toBe(ordinaryEntry);
+    expect(infoFilter(traceEntry)).toBe(false);
   });
 
   it('should serialize Error objects with stack and cause', () => {

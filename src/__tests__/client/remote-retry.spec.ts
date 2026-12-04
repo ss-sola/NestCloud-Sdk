@@ -120,8 +120,7 @@ describe('远程调用重试', () => {
     expect(request.mock.calls[0][0].headers!['Idempotency-Key']).toBeTruthy();
   });
 
-  it('标记方法内部的 RPC 完成记录保留显式父节点', async () => {
-    const parentSpanId = 'a49859ec623b429d';
+  it('普通和标记方法的 RPC 成功或失败均使用 INFO 并保留父 span', async () => {
     const methodParent = vi.spyOn(ContextService, 'getMethodTraceParentId');
     const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
@@ -132,11 +131,21 @@ describe('远程调用重试', () => {
       .mockRejectedValueOnce(disconnected);
 
     await client.send();
-    expect(log).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledOnce();
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        parentSpanId: expect.stringMatching(/^[0-9a-f]{16}$/),
+        outcome: 'succeeded',
+      }),
+    );
 
-    methodParent.mockReturnValue(parentSpanId);
-    await client.send();
-    await expect(client.send()).rejects.toThrow('远程调用无响应');
+    const parentSpanId = await ContextService.withTrace(async () => {
+      const spanId = ContextService.getTrace()?.spanId;
+      methodParent.mockReturnValue(spanId);
+      await client.send();
+      await expect(client.send()).rejects.toThrow('远程调用无响应');
+      return spanId;
+    });
     const spanIds = request.mock.calls.map(([options]) =>
       String(options.headers?.traceparent).split('-').at(2),
     );
@@ -149,7 +158,7 @@ describe('远程调用重试', () => {
         outcome: 'succeeded',
       }),
     );
-    expect(warn).toHaveBeenCalledWith(
+    expect(log).toHaveBeenCalledWith(
       expect.objectContaining({
         traceMethodRpc: true,
         parentSpanId,
@@ -157,6 +166,7 @@ describe('远程调用重试', () => {
         outcome: 'failed',
       }),
     );
+    expect(warn).not.toHaveBeenCalled();
 
     log.mockImplementationOnce(() => {
       throw new Error('log transport unavailable');
@@ -166,7 +176,7 @@ describe('远程调用重试', () => {
     expect(request).toHaveBeenCalledTimes(4);
   });
 
-  it('标记方法的 RPC 日志保留路由模板，且不记录 URL 凭据、查询或片段', async () => {
+  it('RPC 日志保留路由模板并去除 URL 凭据、查询或片段', async () => {
     config.set(ConfigKeys.NodeEnv, 'development');
     const traceClient = new TraceAddressClient();
     const methodParent = vi
@@ -195,26 +205,25 @@ describe('远程调用重试', () => {
         outcome: 'succeeded',
       }),
     );
-    expect(warn).toHaveBeenCalledWith(
+    expect(log).toHaveBeenCalledWith(
       expect.objectContaining({
         target: 'https://external.invalid',
         route: 'https://external.invalid/items/:id',
         outcome: 'failed',
       }),
     );
-    expect(
-      JSON.stringify([...log.mock.calls, ...warn.mock.calls, ...debug.mock.calls]),
-    ).not.toMatch(
-      /fake-user|fake-pass|mock-relative|mock-absolute|relative-fragment|absolute-fragment/,
-    );
-
     methodParent.mockReturnValue(undefined);
     await traceClient.relative({ id: 37 });
-    expect(debug).toHaveBeenCalledWith(
+    expect(log).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        target: 'https://fake-user:fake-pass@items.invalid:8443/api',
-        route: '/items/:id?token=mock-relative#relative-fragment',
+        target: 'https://items.invalid:8443/api',
+        route: '/items/:id',
       }),
+    );
+    expect(warn).not.toHaveBeenCalled();
+    expect(debug).not.toHaveBeenCalled();
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(
+      /fake-user|fake-pass|mock-relative|mock-absolute|relative-fragment|absolute-fragment/,
     );
   });
 
