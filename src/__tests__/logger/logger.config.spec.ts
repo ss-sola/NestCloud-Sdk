@@ -106,13 +106,25 @@ describe('logger.config', () => {
     loggerWriteMock.mockClear();
     const logger = new AppLogger({ enableConsole: false });
     logger.log({ traceLogEntry: true, message: 'normal application log' }, 'Business');
-    logger.log({ [TRACE_LOG_ENTRY]: true, status: 500 }, 'ServiceRequestLog');
+    logger.log(
+      { [TRACE_LOG_ENTRY]: true, traceId: 'a'.repeat(32), spanId: 'b'.repeat(16), status: 500 },
+      'ServiceRequestLog',
+    );
 
     expect(loggerInfoMock).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Business'));
     expect(loggerWriteMock).toHaveBeenCalledExactlyOnceWith({
       level: 'info',
       traceLogEntry: true,
-      message: '[ServiceRequestLog] {"status":500}',
+      message: expect.stringContaining('"schemaVersion":1'),
+    });
+    expect(JSON.parse(loggerWriteMock.mock.calls[0][0].message)).toMatchObject({
+      schemaVersion: 1,
+      traceId: 'a'.repeat(32),
+      spanId: 'b'.repeat(16),
+      parentSpanId: null,
+      kind: 'http',
+      status: 500,
+      outcome: 'failed',
     });
     type TransportOptions = {
       filename: string;

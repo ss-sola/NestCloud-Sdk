@@ -56,7 +56,7 @@ function createDailyRotateTransport(level: string, traceOnly = false): DailyRota
     format: winston.format.combine(
       levelFilter(level, traceOnly),
       winston.format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
-      fileFormat,
+      traceOnly ? winston.format.printf(({ message }) => String(message)) : fileFormat,
     ),
     options: { flags: 'a', mode: 0o666 },
   });
