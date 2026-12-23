@@ -1,9 +1,11 @@
+import { encodeTraceEvent } from './trace-event';
 import { Injectable, LoggerService } from '@nestjs/common';
 import * as winston from 'winston';
 import { createWinstonConfig } from './logger.config';
 import { getConfig } from '@/config-center';
 import { ConfigKeys } from '@/config/keys';
 import { ContextService } from '@/context/context.service';
+import { TRACE_LOG_ENTRY } from './trace-logger';
 
 type AppLoggerOptions = {
   consoleLevel?: string;
@@ -37,6 +39,36 @@ export class AppLogger implements LoggerService {
   }
 
   log(message: any, context?: string) {
+    if (message && typeof message === 'object' && message[TRACE_LOG_ENTRY] === true) {
+      const trace = ContextService.getTrace();
+      const { service: targetService, instance: targetInstance, ...fields } = message;
+      const service = getConfig<string>(ConfigKeys.ServiceName, 'unknown') || 'unknown';
+      const host = getConfig<string>(ConfigKeys.ServiceHost, 'localhost');
+      const port = getConfig<number>(ConfigKeys.Port, process.pid);
+      const kind = fields.kind ?? (context === 'RemoteClientBase' ? 'rpc' : 'http');
+      const name = fields.name ?? fields.routePath ?? fields.path ?? fields.route ?? 'unmatched';
+      const event = encodeTraceEvent({
+        ...fields,
+        context,
+        targetService,
+        targetInstance,
+        service,
+        instance: [service, host, port].join('-'),
+        traceId: fields.traceId ?? trace?.traceId,
+        spanId: fields.spanId ?? trace?.spanId,
+        kind,
+        name,
+        startedAtMs: fields.startedAtMs ?? Date.now(),
+        durationMs: fields.durationMs ?? 0,
+        outcome: fields.outcome ?? (fields.status >= 400 ? 'failed' : 'succeeded'),
+      });
+      this.logger.log({
+        level: 'info',
+        traceLogEntry: true,
+        message: event,
+      });
+      return;
+    }
     this.logger.info(this.formatMessage(message, context));
   }
 

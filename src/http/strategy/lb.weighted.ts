@@ -1,19 +1,20 @@
-// lb.weighted.ts (可选)
-import { ServiceInstance } from '@/client/registry-client.options';
-import { LoadBalanceStrategy } from './lb.strategy';
+import { DEFAULT_INSTANCE_WEIGHT } from '@/client/registry-client.constants';
+import type { ServiceInstance } from '@/client/registry-client.options';
 
-export class WeightedStrategy implements LoadBalanceStrategy {
+export class WeightedStrategy {
   select(instances: ServiceInstance[]): ServiceInstance | null {
-    if (!instances || instances.length === 0) return null;
-
-    const totalWeight = instances.reduce((sum, i) => sum + (i.metadata?.weight ?? 1), 0);
+    const totalWeight = instances.reduce(
+      (sum, instance) => sum + (instance.weight ?? DEFAULT_INSTANCE_WEIGHT),
+      0,
+    );
+    if (!totalWeight) return null;
     let rand = Math.random() * totalWeight;
 
-    for (const i of instances) {
-      const weight = i.metadata?.weight ?? 1;
-      if (rand < weight) return i;
+    for (const instance of instances) {
+      const weight = instance.weight ?? DEFAULT_INSTANCE_WEIGHT;
+      if (rand < weight) return instance;
       rand -= weight;
     }
-    return instances[0];
+    return null;
   }
 }

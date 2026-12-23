@@ -3,19 +3,12 @@ import axios from 'axios';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { getRemoteCallMetadata } from './remote-call.decorator';
-import {
-  getRemoteServiceMeta,
-  LB_Type,
-  type RemoteServiceOptions,
-} from './remote-service.decorator';
+import { getRemoteServiceMeta, type RemoteServiceOptions } from './remote-service.decorator';
 import { RemoteRetryPolicy } from './remote-retry.policy';
 import { ContextService } from '../context/context.service';
 import { ProjectException, RemoteException } from '@/exception/global.exception';
 import { DEFAULT_REMOTE_TIMEOUT } from '@/constants/http.constants';
 import { RegistryClientService } from '@/client/registry-client.service';
-import { LoadBalanceStrategy } from './strategy/lb.strategy';
-import { RandomStrategy } from './strategy/lb.random';
-import { RoundRobinStrategy } from './strategy/lb.round-robin';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { z } from 'zod';
 import { getConfig } from '@/config-center';
@@ -24,14 +17,15 @@ import { AxiosError, Method } from 'axios';
 import { ResponseUtil } from '@/util/response.util';
 import { ServiceAddressUtil } from '@/util/service-address.util';
 import { PRODUCTION_NODE_ENV } from '@/constants/registry.constants';
-import type { ServiceInstance } from '@/client/registry-client.options';
+import { TraceLogger } from '../logger/trace-logger';
+import { LIVE_CONTEXT_HEADER } from '../live/propagation';
 
 const logger = new Logger('RemoteClientBase');
+const traceLogger = new TraceLogger('RemoteClientBase');
 
 @Injectable()
 export class RemoteClientBase {
   self: this;
-  private lbStrategy!: LoadBalanceStrategy;
 
   @Optional()
   @Inject(RegistryClientService)
@@ -42,8 +36,7 @@ export class RemoteClientBase {
   }
   _initProxy<T extends object>(instance: T): T {
     const service = getRemoteServiceMeta(instance);
-    const { name, url: fixedUrl, lb } = service;
-    this.lbStrategy = initLbalanceStrategy(lb);
+    const { name, url: fixedUrl } = service;
     if (!name && !fixedUrl) throw new ProjectException(`@RemoteService 必须指定 name 或 url`);
 
     return new Proxy(instance, {
@@ -80,6 +73,12 @@ export class RemoteClientBase {
     else if (operationKey && !call.retry) headers['x-operation-id'] = operationKey;
     const fixedBase =
       getConfig<string>(ConfigKeys.NodeEnv, '', false) !== PRODUCTION_NODE_ENV && service.url;
+    const rpc = internal ? { service: service.name!, fixedUrl: fixedBase || undefined } : undefined;
+    const getBase = absolute
+      ? () => ''
+      : fixedBase
+        ? () => fixedBase
+        : this.createServiceUrlSelector(service.name!);
     const tried = new Set<string>();
     const timeout =
       call.timeout === 0
@@ -91,22 +90,28 @@ export class RemoteClientBase {
     let lastError: unknown;
     let limits = policy.requestLimits(timeout);
     for (let attempt = 1; limits; attempt += 1) {
-      const base = absolute ? '' : fixedBase || this.getServiceUrl(service.name!, tried);
+      const base = getBase(tried);
       tried.add(base);
       url = (absolute ? finalPath : ServiceAddressUtil.join(base, finalPath)) + (queryString ?? '');
       const trace = ContextService.createOutboundTrace(
         `${call.method} ${service.name ?? 'remote'}`,
+        rpc,
       );
+      const parentSpanId = ContextService.getTrace()?.spanId;
+      const methodTraceParent = ContextService.getMethodTraceParentId();
+      const absoluteOrigin = absolute ? new URL(url).origin : undefined;
       const logContext = {
         service: service.name,
-        target: absolute ? new URL(url).origin : base,
+        target: absoluteOrigin ?? traceRpcTarget(base),
         method: call.method,
-        route: call.path,
+        route: traceRpcRoute(call.path, absoluteOrigin),
         attempt,
         traceId: trace.traceId,
         spanId: trace.spanId,
+        parentSpanId,
+        startedAtMs: Date.now(),
+        ...(methodTraceParent ? { traceMethodRpc: true } : {}),
       };
-      logger.debug({ ...logContext, message: '开始远程调用' });
       const startedAt = performance.now();
       try {
         const response = await axios.request({
@@ -114,24 +119,28 @@ export class RemoteClientBase {
           method: call.method,
           data: remainingData,
           headers: { ...headers, ...trace.headers },
+          // 一跳一签。保留原有跳转策略，重定向目标不得继承内部关联。
+          ...(trace.headers[LIVE_CONTEXT_HEADER] ? { beforeRedirect: stripLiveHeader } : {}),
           // 避免重定向把幂等键或显式操作身份带到其他目标。
           ...(call.retry === 'idempotent-write' || operationKey ? { maxRedirects: 0 } : {}),
           ...limits,
         });
         trace.end();
-        logger.debug({
+        traceLogger.log({
           ...logContext,
           message: '远程调用完成',
           status: response.status,
           durationMs: Math.round(performance.now() - startedAt),
+          outcome: 'succeeded',
         });
         return service.res ? response : response.data;
       } catch (error: unknown) {
         trace.end(error);
         lastError = error;
         const waitMs = policy.nextDelay(error, attempt);
-        logger.warn({
+        traceLogger.log({
           ...logContext,
+          outcome: 'failed',
           message: '远程调用失败',
           durationMs: Math.round(performance.now() - startedAt),
           retryDelayMs: waitMs,
@@ -149,27 +158,17 @@ export class RemoteClientBase {
   }
 
   getServiceUrl(serviceName: string, tried?: ReadonlySet<string>): string {
-    if (!this.registryClient)
-      throw new ProjectException(`未配置服务注册客户端，无法使用服务发现功能`);
-    const instances = this.registryClient.getInstances(serviceName);
-
-    if (!instances || instances.length === 0) {
-      throw new RemoteException(`未发现可用的服务实例: ${serviceName}`);
-    }
-
-    const available = tried?.size
-      ? instances.filter((instance) => !tried.has(RemoteClientBase.instanceUrl(instance)))
-      : instances;
-    const instance = this.lbStrategy.select(available.length ? available : instances, serviceName);
-    if (!instance) {
-      throw new RemoteException(`负载均衡未选到实例: ${serviceName}`);
-    }
-
-    return RemoteClientBase.instanceUrl(instance);
+    return this.createServiceUrlSelector(serviceName)(tried);
   }
 
-  private static instanceUrl(instance: ServiceInstance): string {
-    return instance.baseUrl ?? ServiceAddressUtil.httpOrigin(instance.host, instance.port);
+  private createServiceUrlSelector(serviceName: string) {
+    const registryClient = this.registryClient;
+    if (!registryClient) throw new ProjectException(`未配置服务注册客户端，无法使用服务发现功能`);
+    return (tried?: ReadonlySet<string>): string => {
+      const instance = registryClient.selectInstance(serviceName, { requireFresh: true, tried });
+      if (!instance) throw new RemoteException(`未发现可用的服务实例: ${serviceName}`);
+      return ServiceAddressUtil.instanceUrl(instance);
+    };
   }
   async safeCall<T>(
     remoteCall: Promise<ResponseUtil<T>>,
@@ -180,6 +179,24 @@ export class RemoteClientBase {
     return res;
   }
 }
+
+function traceRpcTarget(base: string): string | undefined {
+  try {
+    const { origin, pathname, protocol } = new URL(base);
+    if (protocol === 'http:' || protocol === 'https:') {
+      return pathname === '/' ? origin : origin + pathname;
+    }
+  } catch {
+    // 不输出无法安全解析的配置地址，也不影响实际请求。
+  }
+}
+
+function traceRpcRoute(template: string, origin?: string): string {
+  const path = template.replace(/^https?:\/\/[^/?#]+/i, '').split(/[?#]/, 1)[0];
+  // 用声明的路由保留占位符，避免记录实际业务参数。
+  return (origin ?? '') + (path || '/');
+}
+
 function validateResponse<T>(data: unknown, schema: z.ZodType<T>): T {
   const result = schema.safeParse(data);
   if (!result.success) {
@@ -273,7 +290,15 @@ const HEADERS_TO_STRIP = [
   'x-operation-id',
   'traceparent',
   'tracestate',
+  LIVE_CONTEXT_HEADER,
 ];
+
+function stripLiveHeader({ headers }: { headers?: Record<string, unknown> }) {
+  if (!headers) return;
+  for (const name of Object.keys(headers)) {
+    if (name.toLowerCase() === LIVE_CONTEXT_HEADER) delete headers[name];
+  }
+}
 
 function filterForwardHeaders(
   allHeaders: Record<string, unknown>,
@@ -285,17 +310,6 @@ function filterForwardHeaders(
     }
   }
   return filtered as Record<string, string | string[]>;
-}
-
-function initLbalanceStrategy(lb?: LB_Type) {
-  switch (lb) {
-    case LB_Type.RANDOM:
-      return new RandomStrategy();
-    case LB_Type.ROUND_ROBIN:
-      return new RoundRobinStrategy();
-    default:
-      return new RandomStrategy();
-  }
 }
 
 export function handleAxiosError(error: AxiosError, method: Method, url: string): never {

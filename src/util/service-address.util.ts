@@ -12,6 +12,10 @@ export class ServiceAddressUtil {
     return `http://${hostname}:${port}`;
   }
 
+  static instanceUrl({ baseUrl, host, port }: { baseUrl?: string; host: string; port: number }) {
+    return baseUrl ?? this.httpOrigin(host, port);
+  }
+
   static join(baseUrl: string, route: string): string {
     const base = baseUrl.replace(/\/+$/, '');
     if (!route) return base;
