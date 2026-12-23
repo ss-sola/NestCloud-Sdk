@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { AfterAppBootstrapRunner } from '@/ext/after-application-bootstrap.runner';
 import { enableTypeOrm } from '@/database/enable-typeorm.decorator';
 import { DatabaseIdempotencyService } from '@/database/database-idempotency.service';
+import { recordLiveType } from '../live/catalog-source';
 function isInjectable(target: Provider): boolean {
   // @Injectable 触发了 design:paramtypes 元数据
   return Reflect.hasMetadata('__injectable__', target);
@@ -45,8 +46,10 @@ export async function scanAutoRegister(pattern = 'dist/**/*.js') {
       const exported = module[exportedKey] as Provider;
       if (typeof exported === 'function') {
         if (isController(exported)) {
+          recordLiveType(exported, file);
           controllers.push(exported);
         } else if (isInjectable(exported)) {
+          recordLiveType(exported, file);
           providers.push(exported);
         }
       }

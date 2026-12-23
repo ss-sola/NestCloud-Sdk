@@ -1,10 +1,20 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
 import { statfs } from 'node:fs/promises';
 import { cpus, freemem, totalmem } from 'node:os';
 import { performance } from 'node:perf_hooks';
 
-export const PROCESS_METRICS_PATH = '/_internal/process-metrics';
-const SIGNATURE_WINDOW_MS = 30_000;
+export const PROCESS_METRICS_LIMITS = {
+  minIntervalMs: 5000,
+  maxIntervalMs: 300000,
+  defaultIntervalMs: 10000,
+  cpuSampleMs: 2000,
+  maxFrameBytes: 4096,
+} as const;
+
+/** 只用于展示。监控中心不使用上报地址回连服务。 */
+export interface ProcessMetricsAddress {
+  host: string;
+  port: number;
+}
 
 export interface ProcessMetricsSnapshot {
   collectedAt: string;
@@ -21,25 +31,6 @@ export interface ProcessMetricsSnapshot {
   heapUsedBytes: number;
   heapTotalBytes: number;
   uptimeSeconds: number;
-}
-
-export class ProcessMetricsAuth {
-  static sign(token: string, authority: string, now = Date.now()): string {
-    const signature = createHmac('sha256', token)
-      .update(`GET\n${PROCESS_METRICS_PATH}\n${authority.toLowerCase()}\n${now}`)
-      .digest('hex');
-    return `${now}.${signature}`;
-  }
-
-  static verify(token: string, authority: string, header: string, now = Date.now()): boolean {
-    if (!/^\d{13}\.[a-f0-9]{64}$/.test(header)) return false;
-    const timestamp = Number(header.slice(0, 13));
-    if (Math.abs(now - timestamp) > SIGNATURE_WINDOW_MS) return false;
-    return timingSafeEqual(
-      Buffer.from(header),
-      Buffer.from(this.sign(token, authority, timestamp)),
-    );
-  }
 }
 
 export class ProcessMetricsSampler {

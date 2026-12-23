@@ -18,6 +18,7 @@ import { ResponseUtil } from '@/util/response.util';
 import { ServiceAddressUtil } from '@/util/service-address.util';
 import { PRODUCTION_NODE_ENV } from '@/constants/registry.constants';
 import { TraceLogger } from '../logger/trace-logger';
+import { LIVE_CONTEXT_HEADER } from '../live/propagation';
 
 const logger = new Logger('RemoteClientBase');
 const traceLogger = new TraceLogger('RemoteClientBase');
@@ -72,6 +73,7 @@ export class RemoteClientBase {
     else if (operationKey && !call.retry) headers['x-operation-id'] = operationKey;
     const fixedBase =
       getConfig<string>(ConfigKeys.NodeEnv, '', false) !== PRODUCTION_NODE_ENV && service.url;
+    const rpc = internal ? { service: service.name!, fixedUrl: fixedBase || undefined } : undefined;
     const getBase = absolute
       ? () => ''
       : fixedBase
@@ -93,6 +95,7 @@ export class RemoteClientBase {
       url = (absolute ? finalPath : ServiceAddressUtil.join(base, finalPath)) + (queryString ?? '');
       const trace = ContextService.createOutboundTrace(
         `${call.method} ${service.name ?? 'remote'}`,
+        rpc,
       );
       const parentSpanId = ContextService.getTrace()?.spanId;
       const methodTraceParent = ContextService.getMethodTraceParentId();
@@ -116,6 +119,8 @@ export class RemoteClientBase {
           method: call.method,
           data: remainingData,
           headers: { ...headers, ...trace.headers },
+          // 一跳一签。保留原有跳转策略，重定向目标不得继承内部关联。
+          ...(trace.headers[LIVE_CONTEXT_HEADER] ? { beforeRedirect: stripLiveHeader } : {}),
           // 避免重定向把幂等键或显式操作身份带到其他目标。
           ...(call.retry === 'idempotent-write' || operationKey ? { maxRedirects: 0 } : {}),
           ...limits,
@@ -285,7 +290,15 @@ const HEADERS_TO_STRIP = [
   'x-operation-id',
   'traceparent',
   'tracestate',
+  LIVE_CONTEXT_HEADER,
 ];
+
+function stripLiveHeader({ headers }: { headers?: Record<string, unknown> }) {
+  if (!headers) return;
+  for (const name of Object.keys(headers)) {
+    if (name.toLowerCase() === LIVE_CONTEXT_HEADER) delete headers[name];
+  }
+}
 
 function filterForwardHeaders(
   allHeaders: Record<string, unknown>,
