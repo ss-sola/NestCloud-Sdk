@@ -3,9 +3,9 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Column, DataSource, Entity } from 'typeorm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { BaseEntity } from '../../base/base.entity';
-import { BaseService } from '../../base/base.service';
-import { DatabaseIdempotencyService } from '../../database/database-idempotency.service';
+import { BaseEntity } from '@/base/base.entity';
+import { BaseService } from '@/base/base.service';
+import { DatabaseIdempotencyService } from '@/database/idempotency/database-idempotency.service';
 
 @Entity('business_event')
 class BusinessEvent extends BaseEntity {

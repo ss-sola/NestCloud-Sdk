@@ -11,10 +11,10 @@ import {
 } from '@opentelemetry/api';
 import { Request, Response } from 'express';
 import { ContextExpectation } from '@/exception/global.exception';
-import { AccountSessionRequest, CurrentAccountRecord } from '@/system-auth/system-auth.types';
+import { AccountSessionRequest, CurrentAccountRecord } from '@/common/types/account-session.types';
 import { RequestTraceUtil } from './request-trace.util';
-import { IDEMPOTENCY_KEY_PATTERN } from '@/constants/idempotency.constants';
-import { livePropagation, type LiveRpcTarget } from '../live/propagation';
+import { IDEMPOTENCY_KEY_PATTERN } from '@/common/constants/operation-key';
+import { outboundHeaders, type LiveRpcTarget } from './outbound-headers';
 
 export const asyncLocalStorage = new AsyncLocalStorage<{
   req?: AccountSessionRequest;
@@ -157,7 +157,7 @@ export class ContextService {
     );
     const { traceId, spanId } = span.spanContext();
     const headers = RequestTraceUtil.headers(span);
-    if (name === 'gateway.proxy' || rpc) livePropagation.inject(headers, rpc);
+    if (name === 'gateway.proxy' || rpc) outboundHeaders.getStore()?.(headers, rpc);
     return {
       traceId,
       spanId,

@@ -1,4 +1,3 @@
-// src/global-store.ts
 import { Type } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 

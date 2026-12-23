@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DataSource } from 'typeorm';
-import { ContextService } from '../../context/context.service';
-import { DatabaseIdempotencyService } from '../../database/database-idempotency.service';
-import { AccountSessionRequest } from '../../system-auth/system-auth.types';
+import { ContextService } from '@/context/context.service';
+import { DatabaseIdempotencyService } from '@/database/idempotency/database-idempotency.service';
+import { AccountSessionRequest } from '@/common/types/account-session.types';
 
 const operation = { operation: 'test.update', payload: { id: 7 } };
 

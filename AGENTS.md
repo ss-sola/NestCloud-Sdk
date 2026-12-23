@@ -7,6 +7,14 @@
 - 在根目录运行 `pnpm lint`、`pnpm test`、`pnpm tsgo` 和 `pnpm build`。向其他包提供的声明依赖放入 `dependencies`。
 - 安装开发依赖时 Husky 自动启用 `pre-commit`。提交时 lint-staged 格式化已暂存文件，并对匹配的代码执行 oxlint。
 
+## 目录与模块边界
+
+- SDK 维持单包 `@nest-cloud/sdk`。生产代码按能力放入 `src/` 的一级模块，目录分工见 [SDK 模块与依赖](./docs/模块与依赖.md)。功能专属的常量、类型、装饰器、工具与实现放在一起，多个模块共用的基础能力才放入 `common/`。
+- 每个主要模块用 `index.ts` 声明业务可用的导出，`src/index.ts` 只汇总模块出口。SDK 内部依赖具体文件，不通过根入口、自己的包名、测试入口或编译目录反向导入。模块之间和模块内部均禁止循环依赖，包括类型依赖。
+- 应用通过包根入口使用 SDK。集成测试可以使用 `@nest-cloud/sdk/testing`。不得新增指向 `@nest-cloud/sdk/dist/`、SDK 源码或依赖目录的导入。调整公开 API 时核对类型和运行时导出，保留兼容性并同步消费者。
+- 测试按能力镜像到 `src/__tests__/<模块>/`，跨模块架构检查放在 `src/__tests__/architecture/`。正式文档对应 `docs/<模块>/`，移动文件时更新入口、测试、文档导航与消费项目的相关链接。保留独立的 `docs/plan/` 过程记录。
+- 目录或出口变更后，在干净的编译目录中构建，执行依赖图和公开契约回归测试，再让 NestCloud、SolaCloud 按各自的锁文件重新安装本地 SDK、构建并联调。避免旧产物遮蔽错误路径。
+
 ## Git 分支约束
 
 - `dev/master` 是项目的主开发分支。新功能在 `feature/*` 分支上开发，完成后可合入 `dev/master`。

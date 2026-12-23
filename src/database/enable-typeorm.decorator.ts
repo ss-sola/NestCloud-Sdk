@@ -1,8 +1,8 @@
 import { ModuleMetadata, Type } from '@nestjs/common';
 import { TypeOrmModule, TypeOrmModuleOptions } from '@nestjs/typeorm';
 import { DataSourceOptions } from 'typeorm';
-import { getConfig } from '@/config-center';
-import { ConfigKeys } from '@/config/keys';
+import { getConfig } from '@/config/config.service';
+import { ConfigKeys } from '@/config/config-keys';
 
 const MARK_KEY = Symbol('EnableTypeOrm');
 type ModuleClass = Type<unknown>;

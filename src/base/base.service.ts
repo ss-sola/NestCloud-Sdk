@@ -1,10 +1,9 @@
-// src/common/services/base.service.ts
 import { Repository, FindManyOptions, FindOptionsWhere, DeepPartial } from 'typeorm';
 import { BaseEntity } from './base.entity';
 import { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
-import { PageCommon } from '@/page/page.vo';
+import { PageCommon } from '@/common/pagination/page.vo';
 import { ContextService } from '@/context/context.service';
-import { TransactionContextService } from '@/database/transaction-context.service';
+import { TransactionContextService } from '@/database/transaction/transaction-context.service';
 
 export abstract class BaseService<T extends BaseEntity> {
   constructor(protected readonly repository: Repository<T>) {}
