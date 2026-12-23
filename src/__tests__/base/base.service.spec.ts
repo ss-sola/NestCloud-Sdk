@@ -1,6 +1,6 @@
-import { BaseService } from '../../base/base.service';
-import { BaseEntity } from '../../base/base.entity';
-import { PageCommon } from '../../page/page.vo';
+import { BaseService } from '@/base/base.service';
+import { BaseEntity } from '@/base/base.entity';
+import { PageCommon } from '@/common/pagination/page.vo';
 import { Repository } from 'typeorm';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 

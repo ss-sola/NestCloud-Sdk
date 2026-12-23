@@ -1,9 +1,8 @@
-// src/common/controllers/base.controller.ts
 import { Get, Post, Put, Delete, Param, Body, Query, ParseIntPipe } from '@nestjs/common';
 import { BaseService } from './base.service';
 import { BaseEntity } from './base.entity';
-import { PageCommon } from '@/page/page.vo';
-import { ResponseUtil } from '@/util/response.util';
+import { PageCommon } from '@/common/pagination/page.vo';
+import { ResponseUtil } from '@/common/response/response.util';
 import { DeepPartial } from 'typeorm';
 
 export abstract class BaseController<T extends BaseEntity, S extends BaseService<T>> {

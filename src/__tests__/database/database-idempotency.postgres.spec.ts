@@ -3,11 +3,11 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Column, DataSource, Entity } from 'typeorm';
-import { BaseEntity } from '../../base/base.entity';
-import { BaseService } from '../../base/base.service';
-import { DatabaseIdempotencyService } from '../../database/database-idempotency.service';
-import { ContextService } from '../../context/context.service';
-import { AccountSessionRequest } from '../../system-auth/system-auth.types';
+import { BaseEntity } from '@/base/base.entity';
+import { BaseService } from '@/base/base.service';
+import { DatabaseIdempotencyService } from '@/database/idempotency/database-idempotency.service';
+import { ContextService } from '@/context/context.service';
+import { AccountSessionRequest } from '@/common/types/account-session.types';
 
 @Entity('business_event')
 class BusinessEvent extends BaseEntity {

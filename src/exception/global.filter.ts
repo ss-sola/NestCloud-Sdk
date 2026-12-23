@@ -1,4 +1,4 @@
-import { ResponseUtil } from '../util/response.util';
+import { ResponseUtil } from '../common/response/response.util';
 import {
   ArgumentsHost,
   BadRequestException,
@@ -6,11 +6,11 @@ import {
   ExceptionFilter,
   HttpException,
   Logger,
+  type LoggerService,
   NotFoundException,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
-import { redactSensitive } from '../util/common.util';
-import { TraceLogger } from '../logger/trace-logger';
+import { redactSensitive } from '../common/utils/redact-sensitive';
 
 /**
  * @Description: 全局异常处理器
@@ -18,7 +18,8 @@ import { TraceLogger } from '../logger/trace-logger';
 @Catch()
 export class GlobalExceptionFilter implements ExceptionFilter<HttpException> {
   private readonly logger: Logger = new Logger(GlobalExceptionFilter.name);
-  private readonly traceLogger = new TraceLogger(GlobalExceptionFilter.name);
+
+  constructor(private readonly traceLogger: Pick<LoggerService, 'log'>) {}
 
   catch(exception: HttpException, host: ArgumentsHost) {
     const ctx = host.switchToHttp();

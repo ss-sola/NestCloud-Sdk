@@ -10,7 +10,7 @@ import {
   Min,
 } from 'class-validator';
 import { Type } from 'class-transformer';
-import { SERVICE_BASE_URL_OPTIONS } from '../constants/registry.constants';
+import { SERVICE_BASE_URL_OPTIONS } from './environment.constants';
 
 /** 所有服务的基础配置校验类，包含服务名、端口及可选的路由前缀/扫描模式。 */
 export class CommonConfig {

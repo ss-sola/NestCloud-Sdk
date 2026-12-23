@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { describe, expect, it } from 'vitest';
-import { ContextService } from '../../context/context.service';
-import { ConfigSnapshotUtil } from '../../config-center/config-snapshot.util';
-import { CommonConfig } from '../../config/common.config';
+import { ContextService } from '@/context/context.service';
+import { ConfigSnapshotUtil } from '@/config/config-snapshot.util';
+import { CommonConfig } from '@/config/common.config';
 
 const traceId = 'baecec72b6ee4035a744eebe1030b87a';
 const parentId = 'a49859ec623b429d';
