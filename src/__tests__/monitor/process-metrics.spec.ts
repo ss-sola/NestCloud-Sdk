@@ -1,16 +1,53 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cpus, totalmem } from 'node:os';
-import { ProcessMetricsAuth, ProcessMetricsSampler } from '../../monitor/process-metrics';
+import { ProcessMetricsReporter } from '../../monitor/process-metrics-reporter';
+import { ProcessMetricsSampler } from '../../monitor/process-metrics';
 
 describe('进程指标', () => {
-  it('签名绑定请求地址、密钥和有效时间', () => {
-    const now = 1_800_000_000_000;
-    const host = '127.0.0.1:3200';
-    const signature = ProcessMetricsAuth.sign('secret', host, now);
-    expect(ProcessMetricsAuth.verify('secret', host, signature, now)).toBe(true);
-    expect(ProcessMetricsAuth.verify('secret', '127.0.0.1:3500', signature, now)).toBe(false);
-    expect(ProcessMetricsAuth.verify('other', host, signature, now)).toBe(false);
-    expect(ProcessMetricsAuth.verify('secret', host, signature, now + 30_001)).toBe(false);
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('连接后立即上报，按周期更新，重连不重复采样，关闭后不再发送', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(ProcessMetricsSampler.prototype, 'sampleDisk').mockResolvedValue(undefined);
+    const reporter = new ProcessMetricsReporter({ host: 'worker', port: 3200 });
+    const first = vi.fn(),
+      second = vi.fn();
+    reporter.start(5000, first);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(first).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ rssBytes: expect.any(Number), cpuPercent: null }),
+    );
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(first).toHaveBeenCalledTimes(2);
+    reporter.start(10000, second);
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(first).toHaveBeenCalledTimes(2);
+    expect(second).toHaveBeenCalledTimes(2);
+    reporter.stop();
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(second).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('断开后丢弃仍在等待磁盘采样的结果，拒绝异常上报周期', async () => {
+    vi.useFakeTimers();
+    let release!: () => void;
+    const disk = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(ProcessMetricsSampler.prototype, 'sampleDisk').mockReturnValue(disk);
+    const reporter = new ProcessMetricsReporter({ host: 'node', port: 3001 });
+    const emit = vi.fn();
+    for (const ms of [0, 4999, 5000.5, 300001]) reporter.start(ms, emit);
+    expect(vi.getTimerCount()).toBe(0);
+    reporter.start(5000, emit);
+    reporter.stop();
+    release();
+    await disk;
+    expect(emit).not.toHaveBeenCalled();
   });
 
   it('首份快照保留内存并区分 CPU 尚未采样', () => {

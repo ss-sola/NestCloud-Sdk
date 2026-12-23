@@ -30,3 +30,5 @@ void bootstrap({ AppModule });
 部署时提供 `SessionSecret`。服务可从工作目录的 `.env`、配置中心或同名进程环境变量读取它。多个实例需要共享登录态时，同时提供 `SessionRedisUrl`。配置方式见[会话文档](./docs/session/能力总览.md)。
 
 配置中心和注册中心按服务配置启用。详见[配置加载与合并](./docs/config-center/配置加载与合并.md)、[注册与发现流程](./docs/registry-client/注册与发现流程.md)和[公共能力导航](./docs/index.md)。
+
+SolaCloud 和 NestCloud 在启动时通过 `liveCallGraph` 接入原实例实时监听。未声明该选项的 SDK 使用方保持原有启动流程。[接入与事件协议](./docs/live/README.md)

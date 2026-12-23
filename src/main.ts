@@ -1,4 +1,5 @@
 import { ModuleRef, NestFactory } from '@nestjs/core';
+import { prepareLiveRuntime } from './live/runtime';
 
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { AppLogger } from './logger/logger.service';
@@ -19,7 +20,6 @@ import { AfterAppBootstrapRunner } from './ext/after-application-bootstrap.runne
 import { GlobalStore } from './context/global.service';
 import { readSessionOptions } from './session/session.config';
 import { createRedisSession } from './session/redis-session';
-import { ProcessMetricsEndpoint } from './monitor/process-metrics.endpoint';
 
 const accessLogger = new TraceLogger('HttpAccess');
 
@@ -46,12 +46,20 @@ export async function bootstrap(options: IOptions) {
     if (globalPrefix) {
       app.setGlobalPrefix(globalPrefix);
     }
-    ProcessMetricsEndpoint.install(app, getConfig(ConfigKeys.ServiceMonitorToken, '', false));
     app.use((req: Request, res: Response, next: NextFunction) => {
       ContextService.setStore({ req, res }, next);
     });
     if (options.http?.cors !== false) app.enableCors({ origin: true, credentials: true });
     if (sessionOptions) app.use(createRedisSession(sessionOptions));
+
+    let publishLive: (() => void) | undefined;
+    if (options.liveCallGraph) {
+      try {
+        publishLive = prepareLiveRuntime(app, options.liveCallGraph, normalizedGlobalPrefix, port);
+      } catch {
+        logger.warn('实时监听初始化失败，业务服务继续运行', 'LiveCallGraph');
+      }
+    }
 
     if (options.configureApp) {
       await options.configureApp(app);
@@ -109,6 +117,11 @@ export async function bootstrap(options: IOptions) {
 
     await app.init();
     await app.listen(port);
+    try {
+      publishLive?.();
+    } catch {
+      logger.warn('实时监听连接未建立，业务服务继续运行', 'LiveCallGraph');
+    }
     const runner = app.get(AfterAppBootstrapRunner);
     await runner.run();
     logger.log(`服务启动成功: http://localhost:${port}`, 'Bootstrap');

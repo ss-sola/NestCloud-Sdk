@@ -65,3 +65,6 @@ export * from './system-auth/auth/permission.guard';
 export * from './system-auth/auth/require-permissions.decorator';
 
 export { encodeTraceEvent, type TraceEventV1 } from './logger/trace-event';
+
+export type * from './live/types';
+export { LIVE_WIRE, liveProof } from './live/protocol';

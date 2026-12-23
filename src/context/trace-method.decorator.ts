@@ -11,6 +11,7 @@ import { asyncLocalStorage } from './context.service';
 import { RequestTraceUtil } from './request-trace.util';
 import { TraceMethodDetailsUtil } from './trace-method-details.util';
 import { TraceLogger } from '../logger/trace-logger';
+import { recordTracedMethod } from '../live/catalog-source';
 
 export interface TraceMethodOptions<Args extends unknown[] = unknown[], Result = unknown> {
   name?: string;
@@ -113,6 +114,7 @@ export function TraceMethod<Args extends unknown[] = unknown[], Result = unknown
     for (const key of Reflect.getOwnMetadataKeys(original)) {
       Reflect.defineMetadata(key, Reflect.getOwnMetadata(key, original), traced);
     }
+    recordTracedMethod(traced, original);
     const tracedDescriptor: PropertyDescriptor = { ...descriptor, value: traced };
     return tracedDescriptor as typeof descriptor;
   };

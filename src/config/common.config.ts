@@ -30,10 +30,6 @@ export class CommonConfig {
   @Matches(/^(?:[A-Za-z0-9._~+/-]+=*)?$/, { each: true })
   ControlPlaneToken?: string | string[];
 
-  @IsOptional()
-  @Matches(/^(?:[A-Za-z0-9._~+/-]{32,256})?$/)
-  ServiceMonitorToken?: string;
-
   @Type(() => Number)
   @IsInt()
   @Min(1)
