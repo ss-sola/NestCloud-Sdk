@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { HttpStatus, Inject, Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import axios from 'axios';
 import { z } from 'zod';
@@ -5,6 +6,7 @@ import { RegistryClientOption, ServiceInstance } from './registry.options';
 import {
   DISCOVERY_CACHE_MAX_AGE_INTERVALS,
   HEARTBEAT_INTERVAL,
+  REGISTRY_LEASE_TIMEOUT_MS,
   MAX_REREGISTER_INTERVAL,
   MAX_SYNC_INTERVAL,
   REGISTER_RETRY_INTERVAL,
@@ -73,6 +75,14 @@ export class RegistryClientService implements AfterApplicationBootstrap, OnModul
   private readonly syncInterval: number;
   private readonly shutdown = new AbortController();
   private readonly strategy = new WeightedStrategy();
+  // 启动顺序独立于注册请求到达顺序，重试始终复用同一个标识。
+  private readonly bootId =
+    Math.floor(performance.timeOrigin * 1000)
+      .toString()
+      .padStart(16, '0') +
+    '-' +
+    randomUUID();
+  private leaseId?: string;
   private readonly instanceId: string;
   private registrationObserver?: RegistrationObserver;
   private heartbeatTimer?: NodeJS.Timeout;
@@ -202,6 +212,7 @@ export class RegistryClientService implements AfterApplicationBootstrap, OnModul
           `${url}/api/registry/register`,
           {
             id: this.instanceId,
+            bootId: this.bootId,
             name: this.options.serviceName,
             host: this.options.serviceHost,
             port: this.options.servicePort,
@@ -213,26 +224,47 @@ export class RegistryClientService implements AfterApplicationBootstrap, OnModul
         ),
       this.token,
     );
-    this.logger.log(`Registered as ${this.instanceId}`);
-
+    const result = unwrapResponsePayload<{ leaseId?: string; reason?: string } | undefined>(
+      response?.data,
+    );
+    if (result?.reason === 'stale-lease') {
+      this.retire();
+      return;
+    }
+    if (!result?.leaseId || typeof result.leaseId !== 'string')
+      throw new Error('Invalid registry lease');
+    this.leaseId = result.leaseId;
+    this.logger.log('Registered as ' + this.instanceId);
     if (this.registrationStarted) {
       this.startHeartbeat();
-      const registered = unwrapResponsePayload<{ leaseId?: string } | undefined>(response?.data);
-      this.notifyRegistration({ registryId: this.instanceId, leaseId: registered?.leaseId });
+      this.notifyRegistration({ registryId: this.instanceId, leaseId: this.leaseId });
     }
   }
 
+  private retire() {
+    this.registrationStarted = false;
+    this.stopHeartbeat();
+    this.leaseId = undefined;
+    this.notifyRegistration();
+    this.logger.warn('实例已由新进程接管，停止续约和重注册');
+  }
+
   private async unregister() {
+    if (!this.leaseId) return;
     try {
-      await this.endpoints.request(
+      const response = await this.endpoints.request(
         (url, requestOptions) =>
           axios.post(
             `${url}/api/registry/unregister/${this.instanceId}`,
-            undefined,
+            { leaseId: this.leaseId, bootId: this.bootId },
             requestOptions,
           ),
         this.token,
       );
+      if (unwrapResponsePayload(response.data) !== true) {
+        this.logger.debug('当前租约未被注销，实例可能已下线或已由其他进程接管');
+        return;
+      }
       this.logger.log(`Unregistered ${this.instanceId}`);
     } catch (err: any) {
       this.logger.error(
@@ -250,18 +282,26 @@ export class RegistryClientService implements AfterApplicationBootstrap, OnModul
         (url, requestOptions) =>
           axios.post<{ success: boolean }>(
             `${url}/api/registry/heartbeat/${this.instanceId}`,
-            undefined,
+            { leaseId: this.leaseId, bootId: this.bootId },
             { ...requestOptions, signal: this.shutdown.signal },
           ),
         this.token,
       );
-      const heartbeatResult = unwrapResponsePayload<{ success: boolean }>(res.data);
+      const heartbeatResult = unwrapResponsePayload<{ success: boolean; reason?: string }>(
+        res.data,
+      );
 
       if (this.shutdown.signal.aborted) return;
       if (typeof heartbeatResult?.success !== 'boolean') {
         throw new Error('Invalid registry heartbeat response');
       }
       if (heartbeatResult.success === false) {
+        if (heartbeatResult.reason === 'stale-lease') {
+          this.retire();
+          return;
+        }
+        if (heartbeatResult.reason !== 'expired' && heartbeatResult.reason !== 'missing')
+          throw new Error('Invalid lease failure');
         this.stopHeartbeat();
         this.notifyRegistration();
         await this.registerWithRetry(REGISTER_RETRY_INTERVAL);
@@ -348,7 +388,8 @@ export class RegistryClientService implements AfterApplicationBootstrap, OnModul
     if (!services && requireFresh) {
       throw new ProjectException('服务发现暂不可用', HttpStatus.SERVICE_UNAVAILABLE);
     }
-    return services?.get(serviceName) ?? [];
+    const cutoff = Date.now() - REGISTRY_LEASE_TIMEOUT_MS;
+    return services?.get(serviceName)?.filter((instance) => instance.lastHeartbeat >= cutoff) ?? [];
   }
 
   private getFreshServices() {
@@ -368,7 +409,9 @@ export class RegistryClientService implements AfterApplicationBootstrap, OnModul
   }> {
     return [...(this.getFreshServices()?.entries() ?? [])].map(([serviceName, instances]) => ({
       serviceName,
-      instances: [...instances],
+      instances: instances.filter(
+        (instance) => Date.now() - instance.lastHeartbeat <= REGISTRY_LEASE_TIMEOUT_MS,
+      ),
     }));
   }
 
