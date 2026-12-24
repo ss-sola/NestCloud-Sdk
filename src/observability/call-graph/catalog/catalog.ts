@@ -10,6 +10,7 @@ import {
   type CatalogOwner,
 } from './catalog-graph';
 import { canObserveMethod, canObserveRoute, canObserveType } from './catalog-policy';
+import { rememberCredentialPositions } from '../credentials';
 import { liveTypeFile } from './catalog-source';
 import { methodSource } from '@/observability/tracing/method-source';
 import type {
@@ -189,6 +190,7 @@ class CatalogBuilder {
         !Object.hasOwn(instance, name) &&
         Object.isExtensible(instance) &&
         wrap(instance, name, descriptor, node, this.invoke);
+      if (wrapped) rememberCredentialPositions(node, source);
       if (!wrapped && !method) continue;
       const entry: CatalogMethod = { node, source, targets: new Set() };
       owner.methods.set(name, entry);
