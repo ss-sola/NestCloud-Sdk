@@ -179,7 +179,6 @@ const runtimeNames = [
   'getRemoteCallMetadata',
   'getRemoteServiceMeta',
   'handleAxiosError',
-  'liveProof',
   'overwritePageList',
   'shutdownCircuitBreakers',
   'validateConfig',

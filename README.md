@@ -31,7 +31,7 @@ void bootstrap({ AppModule });
 
 配置中心和注册中心按服务配置启用。详见[配置加载与合并](./docs/config/配置加载与合并.md)、[注册与发现流程](./docs/registry/注册与发现流程.md)和[公共能力导航](./docs/index.md)。
 
-SolaCloud 和 NestCloud 在启动时通过 `liveCallGraph` 接入原实例实时监听。未声明该选项的 SDK 使用方保持原有启动流程。[接入与事件协议](./docs/observability/call-graph/README.md)
+启用自动注册后，SDK 在注册成功时自动连接监控中心。网关可通过 `proxyRoutes` 补充转发路由。监控连接免认证，控制台仍须登录。[接入与事件协议](./docs/observability/call-graph/README.md)
 
 ## 模块与导入
 

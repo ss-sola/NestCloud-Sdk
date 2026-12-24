@@ -45,12 +45,22 @@ afterEach(() => {
 });
 
 function setup(service = 'rag-service', routes: LiveRoute[] = [route(path)]) {
-  const identity = { service, instanceId: randomUUID(), name: service };
+  const identity = {
+    service,
+    instanceId: randomUUID(),
+    name: service,
+    proxy: service === 'gateway-service',
+  };
   const events: LiveEvent[] = [];
   const sink = vi.fn((watchId: string, event: LiveEvent) => {
     events.push({ ...event, watchId });
   });
-  const recorder = new LiveRecorder(identity, { routes, warnings: [], graphs: {} }, sink);
+  const recorder = new LiveRecorder(
+    identity,
+    { routes, warnings: [], graphs: {} },
+    sink,
+    service === 'NestCloud' ? { local: true, requestPrefix: '/public' } : undefined,
+  );
   recorders.push(recorder);
   function watch(fields: Partial<LiveWatch> = {}) {
     const rule: LiveWatch = {
@@ -626,7 +636,7 @@ it('下游沿用已采样的根请求，在一次业务执行中分别限制三�
 });
 
 it('公共入口忽略有效内部标记，NestCloud 归一化 /public/api 并屏蔽普通管理快照', () => {
-  for (const service of ['gateway-service', 'config-service']) {
+  for (const service of ['gateway-service', 'NestCloud']) {
     const registry = '/api/registry/overview';
     const { recorder, events, watch } = setup(service, [route(registry)]);
     const rule = watch();
@@ -635,7 +645,7 @@ it('公共入口忽略有效内部标记，NestCloud 归一化 /public/api 并�
     const upstream = livePropagation.run([{ watchId: rule.id, requestId, parentId: '' }], () =>
       ContextService.createOutboundTrace('gateway.proxy'),
     );
-    const { req, res, run } = exchange((service === 'config-service' ? '/public' : '') + registry, {
+    const { req, res, run } = exchange((service === 'NestCloud' ? '/public' : '') + registry, {
       headers: upstream.headers,
     });
     upstream.end();
@@ -648,9 +658,9 @@ it('公共入口忽略有效内部标记，NestCloud 归一化 /public/api 并�
     expect(req.headers).not.toHaveProperty(LIVE_CONTEXT_HEADER);
     expect(events[0]).toMatchObject({ type: 'request', path: registry });
     expect(events[0].requestId).not.toBe(requestId);
-    expect(events[2].args).toEqual(service === 'config-service' ? '[OMITTED]' : ['safe']);
+    expect(events[2].args).toEqual(service === 'NestCloud' ? '[OMITTED]' : ['safe']);
     expect(events.at(-1)?.responseBody).toEqual(
-      service === 'config-service' ? '[OMITTED]' : { value: 42 },
+      service === 'NestCloud' ? '[OMITTED]' : { value: 42 },
     );
   }
 });
@@ -674,8 +684,8 @@ it('会话和凭据即使单独传给下游方法也不暴露，网关路由方�
       () => 'opaque-value',
     );
     recorder.invoke(
-      { ...node, name: 'GatewayRouteService.find' },
-      ['raw-query'],
+      { ...node, name: 'AnyProxy.find' },
+      ['/items?secret=raw-query'],
       () => 'raw-query',
     );
     res.emit('finish');
@@ -724,36 +734,42 @@ it('同步分发的未命中请求不复用上一个请求的方法上下文', (
   expect(calls[1]).toMatchObject({ args: ['matched'], parentId: calls[0].callId });
 });
 
-it('排除观测、控制面、监控、认证和未公开路径，动态参数不可绕过', () => {
-  const forbidden = [
-    '/api/control-plane/session',
-    '/api/call-graph/events',
-    '/api/observability/probe-session',
-    '/api/trace-logs',
-    '/_internal/process-metrics',
-    '/api/auth/login',
-    '/api/config-files/page',
-  ];
-  const { events, recorder, watch } = setup('system-service', [
-    ...forbidden.map((path) => route(path)),
-    route('/api/:id'),
-  ]);
-  for (const path of forbidden) watch({ routeId: route(path).id });
-  watch({ routeId: 'GET /api/:id' });
-  for (const path of [
-    ...forbidden,
-    '/api/auth',
-    '/api/token',
-    '/api/%61uth',
-    '/public/api/registry/all',
-  ]) {
-    const request = exchange(path);
-    request.run(recorder, () => {
-      recorder.invoke(node, [], () => 1);
-      request.res.emit('finish');
-    });
-  }
-  expect(events).toEqual([]);
+it.each([
+  '/api/control-plane/session',
+  '/api/call-graph/events',
+  '/api/observability/probe-session',
+  '/api/trace-logs',
+  '/api/auth/login',
+  '/api/config-files/page',
+  '/api/account/reset-password',
+])('允许监听 %s，完整快照也不向客户端泄漏敏感值', (path) => {
+  const { events, recorder, watch } = setup('new-service', [route(path)]);
+  watch();
+  const marker = 'private-input';
+  const request = exchange(path, { body: { password: marker }, query: { raw: marker } });
+  request.run(recorder, () => {
+    recorder.invoke(node, [marker], () => marker);
+    request.res.json({ content: marker });
+    request.res.emit('finish');
+  });
+  expect(events.map((e) => e.type)).toEqual(['request', 'requestParams', 'enter', 'leave', 'end']);
+  expect(events.at(-1)?.durationMs).toEqual(expect.any(Number));
+  expect(JSON.stringify(events)).not.toContain(marker);
+});
+
+it('本地上报调用同一个已包装的管理服务时不递归采集', () => {
+  const { recorder, sink, events, watch } = setup('NestCloud');
+  watch();
+  const record = sink.getMockImplementation()!;
+  sink.mockImplementation((id, event) => {
+    recorder.invoke(node, [], () => record(id, event));
+  });
+  const request = exchange();
+  request.run(recorder, () => {
+    recorder.invoke(node, [], () => true);
+    request.res.emit('finish');
+  });
+  expect(events.map((e) => e.type)).toEqual(['request', 'requestParams', 'enter', 'leave', 'end']);
 });
 
 it('可显示查询 Form 及继承的已校验字段，仍拒绝未声明字段、私有访问器和令牌', () => {
@@ -780,7 +796,7 @@ it('可显示查询 Form 及继承的已校验字段，仍拒绝未声明字段�
 
 it('NestCloud 自身仅回显注册概览计数，未声明的字段、原始实例元数据和凭据不可见', () => {
   const path = '/api/registry/overview';
-  const { recorder, events, watch } = setup('config-service', [route(path)]);
+  const { recorder, events, watch } = setup('NestCloud', [route(path)]);
   watch();
   const { res, run } = exchange('/public' + path);
   const snapshot = {
@@ -792,7 +808,7 @@ it('NestCloud 自身仅回显注册概览计数，未声明的字段、原始实
   };
   run(recorder, () => {
     recorder.invoke(
-      { ...node, service: 'config-service', name: 'RegistryService.getOverview' },
+      { ...node, service: 'NestCloud', name: 'RegistryService.getOverview' },
       [],
       () => snapshot,
     );
