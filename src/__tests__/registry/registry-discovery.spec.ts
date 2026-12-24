@@ -57,7 +57,7 @@ describe('服务注册与发现', () => {
       if (url.endsWith('/register') && !records.length) {
         records.push({ ...(data as ServiceInstance), lastHeartbeat: Date.now() });
       }
-      return { data: { success: true } };
+      return { data: { success: true, leaseId: 'lease' } };
     });
     vi.spyOn(axios, 'get').mockImplementation(async () => ({ data: { data: { files: records } } }));
     vi.spyOn(axios, 'request').mockResolvedValue({ data: {} });
@@ -125,7 +125,13 @@ describe('服务注册与发现', () => {
   );
 
   it('兼容只有 host/port 的旧缓存记录', async () => {
-    records.push({ id: 'old', name: 'files', host: '10.1.2.3', port: 8000, lastHeartbeat: 1 });
+    records.push({
+      id: 'old',
+      name: 'files',
+      host: '10.1.2.3',
+      port: 8000,
+      lastHeartbeat: Date.now(),
+    });
     const client = await start();
     await client.detail({ id: 7 });
     expect(axios.request).toHaveBeenCalledWith(
@@ -141,7 +147,7 @@ describe('服务注册与发现', () => {
     await vi.advanceTimersByTimeAsync(5 * REGISTER_RETRY_INTERVAL);
     expect(axios.post).toHaveBeenCalledTimes(6);
 
-    vi.mocked(axios.post).mockResolvedValue({ data: { success: true } });
+    vi.mocked(axios.post).mockResolvedValue({ data: { success: true, leaseId: 'lease' } });
     await vi.advanceTimersByTimeAsync(2 * REGISTER_RETRY_INTERVAL);
     expect(axios.post).toHaveBeenCalledTimes(7);
     expect(axios.post).toHaveBeenLastCalledWith(
@@ -164,7 +170,7 @@ describe('服务注册与发现', () => {
     vi.mocked(axios.post)
       .mockRejectedValueOnce(new Error('offline'))
       .mockResolvedValueOnce({ data: { code: 200, data: { leaseId: 'first' } } })
-      .mockResolvedValueOnce({ data: { code: 200, data: { success: false } } })
+      .mockResolvedValueOnce({ data: { code: 200, data: { success: false, reason: 'missing' } } })
       .mockResolvedValueOnce({ data: { code: 200, data: { leaseId: 'next' } } });
     await registry.afterApplicationBootstrap();
     expect(observer).not.toHaveBeenCalled();
@@ -208,9 +214,9 @@ describe('服务注册与发现', () => {
       }
       if (url.includes('/heartbeat/')) {
         heartbeats += 1;
-        return { data: { code: 200, data: { success: leaseExists } } };
+        return { data: { code: 200, data: { success: leaseExists, reason: 'missing' } } };
       }
-      return { data: {} };
+      return { data: { leaseId: 'lease' } };
     });
     await start();
     leaseExists = false;
@@ -233,6 +239,36 @@ describe('服务注册与发现', () => {
     await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL * 2);
     expect(heartbeats).toBe(3);
     expect(registrationAttempts).toBe(8);
+  });
+
+  it.each(['register', 'heartbeat'])('收到 %s 接管结果后停止注册、续约及注销', async (stage) => {
+    vi.useFakeTimers();
+    const stale = { data: { success: false, reason: 'stale-lease' } };
+    if (stage === 'heartbeat')
+      vi.mocked(axios.post).mockResolvedValueOnce({ data: { leaseId: 'old' } });
+    vi.mocked(axios.post).mockResolvedValue(stale);
+    await start();
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL * 3);
+    await app!.close();
+    app = undefined;
+    expect(axios.post).toHaveBeenCalledTimes(stage === 'heartbeat' ? 2 : 1);
+  });
+
+  it('缓存仍新鲜时过滤已超时实例', async () => {
+    vi.useFakeTimers();
+    records.push({
+      id: 'old',
+      name: 'files',
+      host: 'localhost',
+      port: 3300,
+      lastHeartbeat: Date.now() - 180000,
+    });
+    await start();
+    const registry = app!.get(RegistryClientService);
+    expect(registry.getInstances('files')).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(registry.getInstances('files')).toEqual([]);
+    expect(registry.getInstance('files')).toBeNull();
   });
 
   it('心跳请求失败后继续续约', async () => {
@@ -265,19 +301,21 @@ describe('服务注册与发现', () => {
       expect.objectContaining({ heartbeatInterval }),
       authenticated,
     );
+    const { bootId } = vi.mocked(axios.post).mock.calls[0][1] as { bootId: string };
+    expect(bootId).toMatch(/^\d{16}-[0-9a-f-]{36}$/);
     expect(axios.get).toHaveBeenCalledWith(`${listingUrl}/all`, authenticated);
     expect(axios.get).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(heartbeatInterval);
     expect(axios.post).toHaveBeenCalledWith(
       `${listingUrl}/heartbeat/${instanceId}`,
-      undefined,
+      { leaseId: 'lease', bootId },
       authenticated,
     );
     await app?.close();
     app = undefined;
     expect(axios.post).toHaveBeenCalledWith(
       `${listingUrl}/unregister/${instanceId}`,
-      undefined,
+      { leaseId: 'lease', bootId },
       authenticated,
     );
   });
@@ -312,14 +350,14 @@ describe('服务注册与发现', () => {
     let registrationAttempts = 0;
     let finishRegistration: (() => void) | undefined;
     vi.mocked(axios.post).mockImplementation(async (url) => {
-      if (url.includes('/heartbeat/')) return { data: { success: false } };
+      if (url.includes('/heartbeat/')) return { data: { success: false, reason: 'missing' } };
       if (url.endsWith('/register') && ++registrationAttempts > 1) {
         if (!pendingRequest) throw new Error('registry unavailable');
         return new Promise((resolve) => {
-          finishRegistration = () => resolve({ data: {} });
+          finishRegistration = () => resolve({ data: { leaseId: 'next' } });
         });
       }
-      return { data: {} };
+      return { data: { leaseId: 'lease' } };
     });
     await start();
     await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL);
@@ -396,9 +434,30 @@ describe('服务注册与发现', () => {
   it('两个选址入口按发现权重分配，缓存刷新后使用新权重', async () => {
     vi.useFakeTimers();
     records.push(
-      { id: 'a', name: 'files', host: '10.0.0.7', port: 3300, lastHeartbeat: 1, weight: 80 },
-      { id: 'b', name: 'files', host: '10.0.0.8', port: 3300, lastHeartbeat: 1, weight: 20 },
-      { id: 'c', name: 'files', host: '10.0.0.9', port: 3300, lastHeartbeat: 1, weight: 0 },
+      {
+        id: 'a',
+        name: 'files',
+        host: '10.0.0.7',
+        port: 3300,
+        lastHeartbeat: Date.now(),
+        weight: 80,
+      },
+      {
+        id: 'b',
+        name: 'files',
+        host: '10.0.0.8',
+        port: 3300,
+        lastHeartbeat: Date.now(),
+        weight: 20,
+      },
+      {
+        id: 'c',
+        name: 'files',
+        host: '10.0.0.9',
+        port: 3300,
+        lastHeartbeat: Date.now(),
+        weight: 0,
+      },
     );
     const client = await start();
     const registry = app!.get(RegistryClientService);
@@ -434,10 +493,17 @@ describe('服务注册与发现', () => {
         name: 'files',
         host: '10.0.0.7',
         port: 3300,
-        lastHeartbeat: 1,
+        lastHeartbeat: Date.now(),
         metadata: { weight: 0 },
       },
-      { id: 'current', name: 'files', host: '10.0.0.8', port: 3300, lastHeartbeat: 2, weight: 100 },
+      {
+        id: 'current',
+        name: 'files',
+        host: '10.0.0.8',
+        port: 3300,
+        lastHeartbeat: Date.now(),
+        weight: 100,
+      },
     );
     const client = await start();
     const registry = app!.get(RegistryClientService);
