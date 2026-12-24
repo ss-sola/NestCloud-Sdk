@@ -10,6 +10,7 @@ import {
   LIVE_CONTEXT_HEADER,
   livePropagation,
 } from '@/observability/call-graph/propagation/live-propagation';
+import { rememberCredentialPositions } from '@/observability/call-graph/credentials';
 import { LiveRecorder } from '@/observability/call-graph/recorder/recorder';
 import {
   RecorderSnapshot,
@@ -120,7 +121,8 @@ it('未指定采集内容时不会读取业务值、替换响应或生成参数�
   Object.defineProperty(req, 'query', { get: query });
   const readHeaders = vi.spyOn(res, 'getHeaders');
   const capture = vi.spyOn(RecorderSnapshot.prototype, 'capture');
-  const protect = vi.spyOn(SnapshotExclusions.prototype, 'protectHeaders');
+  const protect = vi.spyOn(SnapshotExclusions.prototype, 'protect');
+  const headerFields = vi.spyOn(SnapshotExclusions.prototype, 'headerFields');
   const { send, json } = res;
   run(recorder, () => {
     expect(res.send).toBe(send);
@@ -133,7 +135,8 @@ it('未指定采集内容时不会读取业务值、替换响应或生成参数�
     res.json({ value: 'private' });
     res.emit('finish');
   });
-  for (const spy of [query, readHeaders, capture, protect]) expect(spy).not.toHaveBeenCalled();
+  for (const spy of [query, readHeaders, capture, protect, headerFields])
+    expect(spy).not.toHaveBeenCalled();
   expect(events.map((e) => e.type)).toEqual(['request', 'enter', 'leave', 'end']);
   expect(events[2]).toMatchObject({
     state: 'error',
@@ -445,7 +448,13 @@ it('首次方法前补充已解析的请求参数，按字段脱敏，响应及�
     res.emit('close');
   });
   expect(res.json).toBe(originalJson);
-  expect(events[0].requestHeaders).toEqual({ 'content-type': 'application/json' });
+  expect(events[0].requestHeaders).toEqual({
+    traceparent,
+    authorization: '[REDACTED]',
+    cookie: '[REDACTED]',
+    'x-untrusted': '[REDACTED]',
+    'content-type': 'application/json',
+  });
   expect(events[1]).toMatchObject({
     type: 'requestParams',
     parameters: { query: { q: 'hello' }, body: { active: false, password: '[REDACTED]' } },
@@ -453,7 +462,7 @@ it('首次方法前补充已解析的请求参数，按字段脱敏，响应及�
   expect(events[2].args).toEqual([
     '[OMITTED]',
     '[OMITTED]',
-    '[OMITTED]',
+    events[0].requestHeaders,
     '[OMITTED]',
     '[OMITTED]',
     expect.objectContaining({ active: false }),
@@ -462,7 +471,7 @@ it('首次方法前补充已解析的请求参数，按字段脱敏，响应及�
   expect(events.at(-1)).toMatchObject({
     type: 'end',
     responseBody: { data: { name: 'captured', access_token: '[REDACTED]' } },
-    responseHeaders: { 'content-type': 'application/json' },
+    responseHeaders: { 'content-type': 'application/json', 'set-cookie': '[REDACTED]' },
   });
   expect(events.filter((e) => e.type === 'end')).toHaveLength(1);
   expect(JSON.stringify(events)).not.toContain(marker);
@@ -635,7 +644,7 @@ it('下游沿用已采样的根请求，在一次业务执行中分别限制三�
   expect(full[3].result).toMatchObject({ responseBody: { message: 'http-result' } });
 });
 
-it('公共入口忽略有效内部标记，NestCloud 归一化 /public/api 并屏蔽普通管理快照', () => {
+it('公共入口忽略有效内部标记，NestCloud 归一化 /public/api 并保留普通快照', () => {
   for (const service of ['gateway-service', 'NestCloud']) {
     const registry = '/api/registry/overview';
     const { recorder, events, watch } = setup(service, [route(registry)]);
@@ -658,10 +667,10 @@ it('公共入口忽略有效内部标记，NestCloud 归一化 /public/api 并�
     expect(req.headers).not.toHaveProperty(LIVE_CONTEXT_HEADER);
     expect(events[0]).toMatchObject({ type: 'request', path: registry });
     expect(events[0].requestId).not.toBe(requestId);
-    expect(events[2].args).toEqual(service === 'NestCloud' ? '[OMITTED]' : ['safe']);
-    expect(events.at(-1)?.responseBody).toEqual(
-      service === 'NestCloud' ? '[OMITTED]' : { value: 42 },
-    );
+    expect(events[0].requestHeaders).not.toHaveProperty(LIVE_CONTEXT_HEADER);
+    expect(events[2].args).toEqual(['safe']);
+    expect(events[3].result).toBe(42);
+    expect(events.at(-1)?.responseBody).toEqual({ value: 42 });
   }
 });
 
@@ -692,8 +701,8 @@ it('会话和凭据即使单独传给下游方法也不暴露，网关路由方�
   });
   expect(events[2].args).toEqual(Array(5).fill('[REDACTED]'));
   expect(events[3].result).toBe('[REDACTED]');
-  expect(events[4].args).toBe('[OMITTED]');
-  expect(events[5].result).toBe('[OMITTED]');
+  expect(events[4].args).toEqual(['/items?secret=[REDACTED]']);
+  expect(events[5].result).toBe('[REDACTED]');
   expect(JSON.stringify(events)).not.toMatch(
     /raw-query|opaque-value|cookie-value|sid-value|key-value|password-value/,
   );
@@ -794,7 +803,7 @@ it('可显示查询 Form 及继承的已校验字段，仍拒绝未声明字段�
   expect(snap.capture(new UnsafeForm())).toBe('[OMITTED]');
 });
 
-it('NestCloud 自身仅回显注册概览计数，未声明的字段、原始实例元数据和凭据不可见', () => {
+it('NestCloud 自身保留注册概览、实例元数据和普通消息，仅隐藏凭据', () => {
   const path = '/api/registry/overview';
   const { recorder, events, watch } = setup('NestCloud', [route(path)]);
   watch();
@@ -803,8 +812,8 @@ it('NestCloud 自身仅回显注册概览计数，未声明的字段、原始实
     serviceCount: 3,
     instanceCount: 4,
     auditCount: 12,
-    groupCount: 'private',
-    metadata: { secret: 'private' },
+    groupCount: 5,
+    metadata: { host: 'api.example', secret: 'private' },
   };
   run(recorder, () => {
     recorder.invoke(
@@ -812,11 +821,128 @@ it('NestCloud 自身仅回显注册概览计数，未声明的字段、原始实
       [],
       () => snapshot,
     );
-    res.json({ code: 200, message: 'private', data: snapshot });
+    res.json({ code: 200, message: 'ok', data: snapshot });
     res.emit('finish');
   });
-  const counts = { serviceCount: 3, instanceCount: 4, auditCount: 12 };
-  expect(events.find((e) => e.type === 'leave')?.result).toEqual(counts);
-  expect(events.find((e) => e.type === 'end')?.responseBody).toEqual({ code: 200, data: counts });
+  const data = { ...snapshot, metadata: { host: 'api.example', secret: '[REDACTED]' } };
+  expect(events.find((e) => e.type === 'leave')?.result).toEqual(data);
+  expect(events.find((e) => e.type === 'end')?.responseBody).toEqual({
+    code: 200,
+    message: 'ok',
+    data,
+  });
   expect(JSON.stringify(events)).not.toContain('private');
+});
+
+it('登录请求在采集端逐字段脱敏，保留自定义头、多值头、长 ID 和普通配置', () => {
+  const path = '/api/auth/login';
+  const { recorder, events, watch } = setup('NestCloud', [route(path)]);
+  watch();
+  const agent = 'browser/'.repeat(25);
+  const { res, run } = exchange('/public' + path, {
+    headers: {
+      Authorization: 'Bearer private-a',
+      Cookie: 'sid=private-b',
+      'X-Api-KEY': 'private-c',
+      'user-agent': agent,
+      'x-request-id': traceId,
+      referer: '/home?page=2&access%5Ftoken=private-d',
+    },
+    body: { username: 'admin', password: 'private-e' },
+  });
+  res.getHeaders = () => ({
+    'set-cookie': ['a=private-f', 'b=private-g'],
+    'x-tag': ['one', 'two'],
+    'x-rate': 3,
+  });
+  const args = [
+    { key: 'business', author: 'owner', items: [{ name: 'dbPassword', value: 'private-h' }] },
+    'private-e',
+  ];
+  const result = {
+    name: 'admin',
+    accessToken: 'private-i',
+    metadata: { signing_key: 'private-j' },
+  };
+  run(recorder, () => {
+    recorder.invoke({ ...node, name: 'AuthService.login' }, args, () => result);
+    recorder.invoke({ ...node, name: 'AuthService.issueToken' }, [17], () => 'private-k');
+    res.json(result);
+    res.emit('finish');
+  });
+  expect(events[0].requestHeaders).toEqual({
+    Authorization: '[REDACTED]',
+    Cookie: '[REDACTED]',
+    'X-Api-KEY': '[REDACTED]',
+    'user-agent': agent,
+    'x-request-id': traceId,
+    referer: '/home?page=2&access%5Ftoken=[REDACTED]',
+  });
+  expect(events[2].args).toEqual([
+    { key: 'business', author: 'owner', items: [{ name: 'dbPassword', value: '[REDACTED]' }] },
+    '[REDACTED]',
+  ]);
+  expect(events[3].result).toEqual({
+    name: 'admin',
+    accessToken: '[REDACTED]',
+    metadata: { signing_key: '[REDACTED]' },
+  });
+  expect(events[5].result).toBe('[REDACTED]');
+  expect(events.at(-1)?.responseHeaders).toEqual({
+    'set-cookie': '[REDACTED]',
+    'x-tag': ['one', 'two'],
+    'x-rate': 3,
+  });
+  expect(JSON.stringify(events)).not.toContain('private-');
+});
+
+it('具名位置凭据和重复值脱敏，不修改原始参数或隐藏相邻业务字段', () => {
+  const sample = { ...node, name: 'Session.login' };
+  rememberCredentialPositions(sample, 'async login(username, password, api_key, tenant) {}');
+  const snap = new RecorderSnapshot(100, new SnapshotExclusions());
+  const args = ['operator', 'private-pw', 'private-key', 'tenant-01'];
+  expect(snap.argumentsFor(sample, args)).toEqual([
+    'operator',
+    '[REDACTED]',
+    '[REDACTED]',
+    'tenant-01',
+  ]);
+  expect(snap.capture(['private-key', 123456, { pin: 123456, enabled: true }])).toEqual([
+    '[REDACTED]',
+    '[REDACTED]',
+    { pin: '[REDACTED]', enabled: true },
+  ]);
+  expect(args[1]).toBe('private-pw');
+  expect(JSON.stringify(sample)).not.toContain('api_key');
+});
+
+it('重复查询凭据拆成单值后仍然脱敏，嵌套 JSON 内的凭据不影响普通字段', () => {
+  const snap = new RecorderSnapshot(100, new SnapshotExclusions());
+  expect(snap.capture({ password: ['first-pw', 'second-pw'], page: 2 })).toEqual({
+    password: '[REDACTED]',
+    page: 2,
+  });
+  expect(snap.capture(['first-pw', 'second-pw', 'ordinary'])).toEqual([
+    '[REDACTED]',
+    '[REDACTED]',
+    'ordinary',
+  ]);
+  expect(snap.capture('{"name":"demo","token":"eyJabc.def.ghi"}')).toBe(
+    '{"name":"demo","token":"[REDACTED]"}',
+  );
+});
+
+it('头部使用独立预算，配置 JSON 和查询串只隐藏凭据', () => {
+  const snap = new RecorderSnapshot(3, new SnapshotExclusions());
+  expect(snap.headers({ one: 1, two: 2 })).toEqual({ one: 1, two: 2 });
+  expect(snap.capture({ name: 'item' })).toEqual({ name: 'item' });
+  expect(snap.headers({ count: 1 })).toEqual({ count: 1 });
+  const config = new RecorderSnapshot(0, new SnapshotExclusions());
+  expect(config.capture('{"name":"demo","dbPassword":"hidden"}')).toBe(
+    '{"name":"demo","dbPassword":"[REDACTED]"}',
+  );
+  expect(config.capture('/orders?access_token=hidden&page=2')).toBe(
+    '/orders?access_token=[REDACTED]&page=2',
+  );
+  expect(config.capture('DB_PASSWORD=hidden')).toBe('[REDACTED]');
 });

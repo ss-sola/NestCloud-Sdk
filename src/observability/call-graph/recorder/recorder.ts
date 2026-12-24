@@ -6,13 +6,7 @@ import { ContextService } from '@/context/context.service';
 import { livePropagation } from '../propagation/live-propagation';
 import { LIVE_WIRE } from '@/observability/transport/protocol';
 import { observeResponse, RecorderRoutes, requestUser } from './recorder-http';
-import {
-  dataField,
-  RecorderSnapshot,
-  sensitiveMethod,
-  sensitiveRoute,
-  SnapshotExclusions,
-} from './recorder-snapshot';
+import { dataField, RecorderSnapshot, SnapshotExclusions } from './recorder-snapshot';
 import type {
   LiveCatalog,
   LiveEvent,
@@ -67,7 +61,6 @@ interface RequestTrace {
 }
 
 interface HttpScope {
-  hide: boolean;
   traces: RequestTrace[];
   excluded?: SnapshotExclusions;
   sendParameters?: () => void;
@@ -186,7 +179,6 @@ export class LiveRecorder {
     const match = this.routes.match(req);
     if (!match) return;
     const { route, params } = match;
-    const hide = this.isLocal || sensitiveRoute(route.path);
     const { service, instanceId } = this.identity;
     const traceId = ContextService.getTrace()?.traceId;
     const userId = requestUser(req);
@@ -216,7 +208,6 @@ export class LiveRecorder {
           ? new RecorderSnapshot(
               rule.maxSnapshotValuesPerCall,
               (excluded ??= new SnapshotExclusions()),
-              hide,
             )
           : undefined;
       observeBody ||= outputs;
@@ -232,7 +223,6 @@ export class LiveRecorder {
     }
     if (!traces.length) return;
     if (excluded) {
-      excluded.protectHeaders(req.headers);
       for (const item of [
         req,
         res,
@@ -245,7 +235,7 @@ export class LiveRecorder {
         excluded.add(item);
     }
 
-    const http: HttpScope = { traces, excluded, closed: false, hide };
+    const http: HttpScope = { traces, excluded, closed: false };
     const finish = (aborted: boolean) => {
       if (http.closed) return;
       const durationMs = elapsed(started);
@@ -299,10 +289,7 @@ export class LiveRecorder {
         ? (body) => {
             for (const trace of traces) {
               if (trace.outputs && trace.snapshot && this.active(trace)) {
-                trace.responseBody =
-                  this.isLocal && route.path.endsWith('/registry/overview')
-                    ? trace.snapshot.overview(body)
-                    : trace.snapshot.capture(body);
+                trace.responseBody = trace.snapshot.capture(body);
               }
             }
           }
@@ -334,7 +321,11 @@ export class LiveRecorder {
       };
     let query: unknown;
     try {
-      if (excluded && !hide) query = req.query;
+      if (excluded) {
+        query = req.query;
+        // 在首个事件发出前登记已解析的凭据，避免查询参数或自定义头先回显同一个值。
+        excluded.protect([params, query, dataField(req, 'body')]);
+      }
     } catch {
       /* 查询参数异常由应用处理。 */
     }
@@ -403,21 +394,14 @@ export class LiveRecorder {
       const snapshot =
         trace.snapshot &&
         http.excluded &&
-        new RecorderSnapshot(
-          rule.maxSnapshotValuesPerCall,
-          http.excluded,
-          http.hide ||
-            sensitiveMethod(node.name) ||
-            (this.identity.proxy === true &&
-              args.some((arg) => typeof arg === 'string' && arg.includes('?'))),
-        );
+        new RecorderSnapshot(rule.maxSnapshotValuesPerCall, http.excluded);
       this.send(trace, {
         type: 'enter',
         startedAt,
         callId,
         parentId: scope.callId ?? trace.httpCallId ?? null,
         node,
-        ...(snapshot && { args: snapshot.capture(args) }),
+        ...(snapshot && { args: snapshot.argumentsFor(node, args) }),
       });
       calls.push({ trace, snapshot: trace.outputs ? snapshot : undefined });
       parents.push(link(trace, callId));
@@ -434,9 +418,7 @@ export class LiveRecorder {
           ? undefined
           : state === 'error'
             ? '[Error]'
-            : this.isLocal && /^Registry(?:Controller|Service)\.getOverview$/.test(node.name)
-              ? snapshot.overview(value)
-              : snapshot.capture(value);
+            : snapshot.result(node.name, value);
         this.send(trace, { type: 'leave', callId, durationMs, state, ...(snapshot && { result }) });
       }
     };
