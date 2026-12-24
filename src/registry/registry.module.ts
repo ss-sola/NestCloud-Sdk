@@ -5,7 +5,7 @@ import { HEARTBEAT_INTERVAL, REGISTRY_CLIENT_OPTIONS, SYNC_INTERVAL } from './re
 
 import { getConfig } from '@/config/config.service';
 import { ConfigKeys } from '@/config/config-keys';
-import { getLocalIp } from '@/common/utils/network.util';
+import { resolveServiceHost } from '@/config/service-host';
 import { ServiceAddressUtil } from '@/common/utils/service-address.util';
 
 type RegistryClientFactory = (
@@ -29,7 +29,7 @@ export class RegistryClientModule {
       useFactory: async (...args: Parameters<RegistryClientFactory>) => {
         const options = await asyncOptions.useFactory(...args);
 
-        const serviceHost = getConfig<string>(ConfigKeys.ServiceHost, getLocalIp());
+        const serviceHost = resolveServiceHost();
         const servicePort = getConfig<number>(ConfigKeys.Port, 0, false);
         const serviceBaseUrl =
           options.serviceBaseUrl ??

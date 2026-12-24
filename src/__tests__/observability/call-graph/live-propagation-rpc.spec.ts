@@ -120,7 +120,7 @@ describe('实时监听的 RPC 传播边界', () => {
     const request = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: 'ok' });
     const parent = live();
     const development = client({ name: 'system-service', url: 'http://localhost:3200/api' });
-    const registered = client({ name: 'middleware-service' });
+    const registered = client({ name: 'order-service' });
     await livePropagation.run([parent], async () => {
       await development.read();
       config.set(ConfigKeys.NodeEnv, 'production');
@@ -148,13 +148,12 @@ describe('实时监听的 RPC 传播边界', () => {
     }
   });
 
-  it('绝对地址、仅 URL 的客户端、外部固定地址和其他服务都不会收到入站或生成的监听标记', async () => {
+  it('绝对地址、仅 URL 的客户端、外部固定地址都不会收到入站或生成的监听标记', async () => {
     const request = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: 'ok' });
     const clients = [
       client({ name: 'system-service' }, 'https://external.invalid/items'),
       client({ url: 'http://localhost:3200/api' }),
       client({ name: 'middleware-service', url: 'https://external.invalid/api' }),
-      client({ name: 'unknown-service' }),
     ];
     await livePropagation.run([live()], async () => {
       for (const item of clients) await item.read();

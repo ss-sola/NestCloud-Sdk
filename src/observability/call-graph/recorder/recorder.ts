@@ -10,6 +10,7 @@ import {
   dataField,
   RecorderSnapshot,
   sensitiveMethod,
+  sensitiveRoute,
   SnapshotExclusions,
 } from './recorder-snapshot';
 import type {
@@ -66,6 +67,7 @@ interface RequestTrace {
 }
 
 interface HttpScope {
+  hide: boolean;
   traces: RequestTrace[];
   excluded?: SnapshotExclusions;
   sendParameters?: () => void;
@@ -98,16 +100,17 @@ export class LiveRecorder {
   private readonly local = new AsyncLocalStorage<CallScope>();
   private readonly routes: RecorderRoutes;
   private readonly external: boolean;
-  private readonly hide: boolean;
+  private readonly isLocal: boolean;
 
   constructor(
     private readonly identity: LiveIdentity,
     catalog: LiveCatalog,
     private readonly emit: LiveEventSink,
+    options?: { local: boolean; requestPrefix?: string },
   ) {
-    this.routes = new RecorderRoutes(identity.service, catalog.routes);
-    this.hide = identity.service === 'config-service';
-    this.external = this.hide || identity.service === 'gateway-service';
+    this.routes = new RecorderRoutes(identity.service, catalog.routes, options?.requestPrefix);
+    this.isLocal = options?.local === true;
+    this.external = this.isLocal || identity.proxy === true;
   }
 
   watch(rule: LiveWatch) {
@@ -150,7 +153,11 @@ export class LiveRecorder {
   private send(trace: RequestTrace, event: LiveEvent) {
     if (!this.active(trace)) return;
     try {
-      this.emit(trace.registration.rule.id, { ...event, requestId: trace.requestId });
+      const report = () =>
+        this.emit(trace.registration.rule.id, { ...event, requestId: trace.requestId });
+      // 本地 Hub 及其会话也可能被监听。上报时退出当前采集上下文，避免递归记录自身。
+      if (this.isLocal) this.local.exit(report);
+      else report();
     } catch {
       /* 上报失败不重试业务操作。 */
     }
@@ -179,6 +186,7 @@ export class LiveRecorder {
     const match = this.routes.match(req);
     if (!match) return;
     const { route, params } = match;
+    const hide = this.isLocal || sensitiveRoute(route.path);
     const { service, instanceId } = this.identity;
     const traceId = ContextService.getTrace()?.traceId;
     const userId = requestUser(req);
@@ -208,7 +216,7 @@ export class LiveRecorder {
           ? new RecorderSnapshot(
               rule.maxSnapshotValuesPerCall,
               (excluded ??= new SnapshotExclusions()),
-              this.hide,
+              hide,
             )
           : undefined;
       observeBody ||= outputs;
@@ -237,7 +245,7 @@ export class LiveRecorder {
         excluded.add(item);
     }
 
-    const http: HttpScope = { traces, excluded, closed: false };
+    const http: HttpScope = { traces, excluded, closed: false, hide };
     const finish = (aborted: boolean) => {
       if (http.closed) return;
       const durationMs = elapsed(started);
@@ -292,7 +300,7 @@ export class LiveRecorder {
             for (const trace of traces) {
               if (trace.outputs && trace.snapshot && this.active(trace)) {
                 trace.responseBody =
-                  this.hide && route.path.endsWith('/registry/overview')
+                  this.isLocal && route.path.endsWith('/registry/overview')
                     ? trace.snapshot.overview(body)
                     : trace.snapshot.capture(body);
               }
@@ -326,7 +334,7 @@ export class LiveRecorder {
       };
     let query: unknown;
     try {
-      if (excluded && !this.hide) query = req.query;
+      if (excluded && !hide) query = req.query;
     } catch {
       /* 查询参数异常由应用处理。 */
     }
@@ -398,7 +406,10 @@ export class LiveRecorder {
         new RecorderSnapshot(
           rule.maxSnapshotValuesPerCall,
           http.excluded,
-          this.hide || sensitiveMethod(node.name),
+          http.hide ||
+            sensitiveMethod(node.name) ||
+            (this.identity.proxy === true &&
+              args.some((arg) => typeof arg === 'string' && arg.includes('?'))),
         );
       this.send(trace, {
         type: 'enter',
@@ -423,7 +434,7 @@ export class LiveRecorder {
           ? undefined
           : state === 'error'
             ? '[Error]'
-            : this.hide && /^Registry(?:Controller|Service)\.getOverview$/.test(node.name)
+            : this.isLocal && /^Registry(?:Controller|Service)\.getOverview$/.test(node.name)
               ? snapshot.overview(value)
               : snapshot.capture(value);
         this.send(trace, { type: 'leave', callId, durationMs, state, ...(snapshot && { result }) });

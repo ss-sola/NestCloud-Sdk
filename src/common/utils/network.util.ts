@@ -4,15 +4,16 @@ import { Logger } from '@nestjs/common';
 const logger = new Logger('CommonUtil');
 
 export function getLocalIp() {
-  const nets = os.networkInterfaces();
-  for (const name of Object.keys(nets)) {
-    for (const net of nets[name]!) {
-      if (net.family === 'IPv4' && !net.internal) {
-        return net.address; // 返回非 127.0.0.1 的 IP
-      }
+  let fallback: string | undefined;
+  for (const addresses of Object.values(os.networkInterfaces())) {
+    for (const net of addresses ?? []) {
+      if (net.family !== 'IPv4' || net.internal) continue;
+      // 链路本地地址和代理虚拟网卡常用的基准测试网段只在没有其他 IPv4 时使用。
+      if (!/^(?:169\.254|198\.1[89])\./.test(net.address)) return net.address;
+      fallback ??= net.address;
     }
   }
-  return '127.0.0.1';
+  return fallback ?? '127.0.0.1';
 }
 
 export function isSameService(urlA: string, urlB: string): boolean {

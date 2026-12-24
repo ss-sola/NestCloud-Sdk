@@ -16,7 +16,7 @@ const MAX_PROTECTED_VALUES = 256;
 const SENSITIVE =
   /auth|cookie|credential|password|passwd|secret|token|apikey|privatekey|accesskey|session|signature|signingkey|passphrase|pin(?:code)?$|verifycode|verificationcode|connectionstring|databaseurl|redisurl|clientkey|csrf|xsrf|bearer|rawheaders|requestheaders|responseheaders|transaction|queryrunner|datasource|^(?:req|res|request|response|headers|connection|socket|db|trx|tx|pwd|otp|sid|key)$/i;
 const SENSITIVE_METHOD =
-  /auth|credential|cookie|password|passwd|secret|session|token|sign(?:ature|ing)?key|privatekey|apikey|config|transaction|queryrunner|connection|monitorfetch|GatewayRouteService/i;
+  /auth|login|logout|credential|cookie|password|passwd|secret|session|token|sign(?:ature|ing)?key|privatekey|apikey|config|transaction|queryrunner|connection|monitorfetch/i;
 const SENSITIVE_TEXT =
   /(?:^|[\s?&;,])(?:bearer|basic)\s+|(?:password|passwd|secret|session|cookie|auth|token|key|signature|credential|sid)\s*[:=]|[a-z0-9_-]{28,}|^\s*[[{]|[\r\n]/i;
 const RESOURCE_KEYS = [
@@ -62,6 +62,13 @@ function isResource(value: object) {
   )
     return true;
   return RESOURCE_KEYS.some((key) => typeof dataField(value, key) === 'function');
+}
+
+/** 这些接口可以计时，正文可能是未标识字段的凭据、配置或其他监听的事件。 */
+export function sensitiveRoute(path: string) {
+  return /\/(?:control-plane|call-graph|trace-logs?|observability|config(?:s|-files|-versions|-center)?|auth(?:entication)?|login|logout|sign-?in|sign-?out)(?:\/|$)|password|passwd|credential|secret|token|(?:api|access|private|signing)[-_]?key/i.test(
+    path,
+  );
 }
 
 export function sensitiveMethod(name: string) {

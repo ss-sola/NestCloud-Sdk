@@ -1,10 +1,12 @@
-import type { LiveCallGraphOptions } from '../observability/transport/types';
+import type { LiveCallGraphOptions, LiveRouteHint } from '../observability/transport/types';
 import { Type } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 
 export type IOptions = {
   AppModule: Type<any>;
-  /** 由服务显式接入，普通 SDK 客户端不创建监听连接。 */
+  /** 中间件代理的转发路由，普通 Controller 自动发现。 */
+  proxyRoutes?: readonly LiveRouteHint[];
+  /** 注册客户端自动接入，显式配置可用于进程内连接或非注册应用。 */
   liveCallGraph?: LiveCallGraphOptions;
   validateConfig?: new () => object;
   configureApp?: (app: NestExpressApplication) => void | Promise<void>;

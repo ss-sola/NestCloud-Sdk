@@ -53,12 +53,16 @@ export async function bootstrap(options: IOptions) {
     if (sessionOptions) app.use(createRedisSession(sessionOptions));
 
     let publishLive: (() => void) | undefined;
-    if (options.liveCallGraph) {
-      try {
-        publishLive = prepareLiveRuntime(app, options.liveCallGraph, normalizedGlobalPrefix, port);
-      } catch {
-        logger.warn('实时监听初始化失败，业务服务继续运行', 'LiveCallGraph');
-      }
+    try {
+      publishLive = prepareLiveRuntime(
+        app,
+        options.liveCallGraph,
+        normalizedGlobalPrefix,
+        port,
+        options.proxyRoutes,
+      );
+    } catch {
+      logger.warn('实时监听初始化失败，业务服务继续运行', 'LiveCallGraph');
     }
 
     if (options.configureApp) {

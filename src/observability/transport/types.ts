@@ -5,6 +5,11 @@ export interface LiveIdentity {
   service: string;
   instanceId: string;
   name: string;
+  /** instanceId 是本次运行的 UUID。注册实例另带稳定 ID 和当前租约，网关与本地实例可省略。 */
+  registryId?: string;
+  leaseId?: string;
+  /** 代理入口不接受外部请求传入的跨服务监听标记。 */
+  proxy?: boolean;
 }
 
 export interface LiveNode {
@@ -90,11 +95,13 @@ export type LiveEventSink = (watchId: string, event: LiveEvent) => void;
 export type LiveCallGraphOptions =
   | {
       mode: 'client';
-      service: 'gateway-service' | 'system-service' | 'middleware-service' | 'rag-service';
+      service: string;
       routes?: readonly LiveRouteHint[];
     }
   | {
       mode: 'local';
-      service: 'config-service';
+      service: string;
+      /** 控制台将同一组 API 暴露在独立会话路径下。 */
+      requestPrefix?: string;
       connect: (endpoint: LiveEndpoint) => LiveEventSink;
     };

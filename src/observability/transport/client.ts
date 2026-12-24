@@ -1,13 +1,10 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { LIVE_WIRE, liveProof } from './protocol';
+import { LIVE_WIRE } from './protocol';
 import { PROCESS_METRICS_LIMITS } from '../metrics/process-metrics';
 import type { LiveEndpoint, LiveEvent, LiveWatch } from './types';
 
-type Peer = { origin: string; token: string };
 type Command = {
   type: string;
-  challenge?: string;
-  proof?: string;
+  version?: number;
   rule?: LiveWatch;
   key?: string;
   id?: string;
@@ -26,13 +23,13 @@ export class LiveClient {
 
   constructor(
     private readonly endpoint: LiveEndpoint,
-    private readonly peers: readonly Peer[],
+    private readonly peers: readonly string[],
   ) {}
 
   start() {
     if (this.stopped || this.active || this.retry || !this.peers.length) return;
     const peer = this.peers[this.next++ % this.peers.length];
-    const url = new URL(LIVE_WIRE.path, peer.origin);
+    const url = new URL(LIVE_WIRE.path, peer);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     let socket: WebSocket;
     try {
@@ -42,8 +39,10 @@ export class LiveClient {
       return;
     }
     this.active = socket;
-    const nonce = randomBytes(32).toString('hex');
-    let challenge = '';
+    socket.onopen = () => {
+      if (socket === this.active)
+        this.send({ type: 'hello', version: LIVE_WIRE.version, identity: this.endpoint.identity });
+    };
     let ready = false;
     const expire = () => this.disconnect(socket);
     let timeout = setTimeout(expire, LIVE_WIRE.handshakeMs);
@@ -64,33 +63,8 @@ export class LiveClient {
         if (typeof message.data !== 'string' || message.data.length > LIVE_WIRE.maxFrameBytes)
           return expire();
         const frame: Command = JSON.parse(message.data);
-        const { identity } = this.endpoint;
-        if (!challenge) {
-          if (
-            frame.type !== 'challenge' ||
-            typeof frame.challenge !== 'string' ||
-            !LIVE_WIRE.nonce.test(frame.challenge)
-          )
-            return expire();
-          challenge = frame.challenge;
-          this.send({
-            type: 'hello',
-            version: LIVE_WIRE.version,
-            identity,
-            nonce,
-            proof: liveProof(peer.token, 'service', challenge, nonce, identity),
-          });
-          return;
-        }
         if (!ready) {
-          const expected = liveProof(peer.token, 'hub', challenge, nonce, identity);
-          if (
-            frame.type !== 'ready' ||
-            typeof frame.proof !== 'string' ||
-            !LIVE_WIRE.nonce.test(frame.proof) ||
-            !timingSafeEqual(Buffer.from(frame.proof), Buffer.from(expected))
-          )
-            return expire();
+          if (frame.type !== 'ready' || frame.version !== LIVE_WIRE.version) return expire();
           ready = true;
           this.failures = 0;
           alive();
@@ -100,7 +74,7 @@ export class LiveClient {
             frame.callGraphEnabled === false
               ? { routes: [], graphs: {}, warnings: [] }
               : this.endpoint.catalog;
-          // 老中心不下发上报周期，仍只发送原调用图消息。
+          // 中心未请求指标时只发布接口目录。
           if (
             monitor &&
             typeof interval === 'number' &&
@@ -165,7 +139,8 @@ export class LiveClient {
       ttl > LIVE_WIRE.maxLeaseMs + 5000 ||
       typeof rule.routeId !== 'string' ||
       !rule.routeId ||
-      !LIVE_WIRE.services.some((item) => item === rule.service) ||
+      typeof rule.service !== 'string' ||
+      !LIVE_WIRE.serviceName.test(rule.service) ||
       (rule.mode !== 'next' && rule.mode !== 'continuous') ||
       (rule.captureLevel !== undefined && !LIVE_WIRE.captureLevels.includes(rule.captureLevel)) ||
       (rule.sampleRate !== undefined &&

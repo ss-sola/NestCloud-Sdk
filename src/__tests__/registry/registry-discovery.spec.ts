@@ -96,6 +96,7 @@ describe('服务注册与发现', () => {
   ])('注册并通过生产发现调用服务，地址配置为 %s', async (configured, base) => {
     if (configured) config.set(ConfigKeys.ServiceBaseUrl, configured);
     const client = await start();
+    expect(app!.get(RegistryClientService).observationTarget.host).toBe(records[0].host);
     expect(records[0]).toMatchObject({
       id: 'files-10.0.0.7-3300',
       host: '10.0.0.7',
@@ -108,6 +109,20 @@ describe('服务注册与发现', () => {
       expect.objectContaining({ url: `${base}/file/detail?id=7` }),
     );
   });
+
+  it.each([undefined, '  '])(
+    '未配置有效 ServiceHost 时注册和监控复用启动时选定的 IP (%s)',
+    async (value) => {
+      config.set(ConfigKeys.ServiceHost, value);
+      await start();
+      const { host, id, baseUrl } = records[0];
+      expect(host).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
+      expect(id).toBe(`files-${host}-3300`);
+      expect(baseUrl).toBe(`http://${host}:3300/api`);
+      config.set(ConfigKeys.ServiceHost, 'later.example');
+      expect(app!.get(RegistryClientService).observationTarget.host).toBe(host);
+    },
+  );
 
   it('兼容只有 host/port 的旧缓存记录', async () => {
     records.push({ id: 'old', name: 'files', host: '10.1.2.3', port: 8000, lastHeartbeat: 1 });
@@ -134,6 +149,48 @@ describe('服务注册与发现', () => {
       expect.any(Object),
       expect.any(Object),
     );
+  });
+
+  it('注册完成后才通知监控，租约失效先断开再重连，关闭时撤销连接', async () => {
+    vi.useFakeTimers();
+    const observer = vi.fn();
+    app = await createApplication();
+    await app.init();
+    const registry = app.get(RegistryClientService);
+    const target = registry.observationTarget;
+    expect(target.service).toBe('files');
+    expect(target.origins).toEqual(['http://registry.internal:3100']);
+    target.onRegistration!(observer);
+    vi.mocked(axios.post)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ data: { code: 200, data: { leaseId: 'first' } } })
+      .mockResolvedValueOnce({ data: { code: 200, data: { success: false } } })
+      .mockResolvedValueOnce({ data: { code: 200, data: { leaseId: 'next' } } });
+    await registry.afterApplicationBootstrap();
+    expect(observer).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(REGISTER_RETRY_INTERVAL);
+    const registryId = 'files-10.0.0.7-3300';
+    expect(observer).toHaveBeenLastCalledWith({ registryId, leaseId: 'first' });
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL);
+    expect(observer.mock.calls).toEqual([
+      [{ registryId, leaseId: 'first' }],
+      [undefined],
+      [{ registryId, leaseId: 'next' }],
+    ]);
+    await app.close();
+    app = undefined;
+    expect(observer).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it('观测通道初始化异常不影响服务注册和发现', async () => {
+    app = await createApplication();
+    await app.init();
+    const registry = app.get(RegistryClientService);
+    registry.observationTarget.onRegistration!(() => {
+      throw new Error('monitor unavailable');
+    });
+    await registry.afterApplicationBootstrap();
+    expect(registry.getInstance('files')?.name).toBe('files');
   });
 
   it('运行期丢失租约后持续退避重注册，直到恢复心跳', async () => {

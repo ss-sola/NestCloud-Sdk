@@ -1,13 +1,14 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { LiveClient } from '@/observability/transport/client';
-import { liveProof, LIVE_WIRE } from '@/observability/transport/protocol';
+import { LIVE_WIRE } from '@/observability/transport/protocol';
 import type { LiveEndpoint, LiveWatch } from '@/observability/transport/types';
 
 class Link {
   static opened: Link[] = [];
   readyState = 1;
   bufferedAmount = 0;
+  onopen?: () => void;
   onmessage?: (message: { data: string }) => void;
   onclose?: () => void;
   frames: Record<string, unknown>[] = [];
@@ -29,27 +30,18 @@ const secret = () => randomBytes(32).toString('hex');
 
 function start() {
   const endpoint: LiveEndpoint = {
-    identity: { service: 'system-service', instanceId: randomUUID(), name: 'one' },
+    identity: { service: 'order-service', instanceId: randomUUID(), name: 'one' },
     catalog: { routes: [], warnings: [], graphs: {} },
     watch: vi.fn(),
     stop: vi.fn(),
     dispose: vi.fn(),
   };
-  const token = secret();
-  const client = new LiveClient(endpoint, [
-    { origin: 'https://registry.example', token },
-    { origin: 'http://localhost:3001', token },
-  ]);
+  const client = new LiveClient(endpoint, ['https://registry.example', 'http://localhost:3001']);
   client.start();
   const socket = Link.opened[0];
-  const challenge = secret();
-  socket.receive({ type: 'challenge', challenge });
+  socket.onopen?.();
   const accept = (options: object = {}) =>
-    socket.receive({
-      type: 'ready',
-      ...options,
-      proof: liveProof(token, 'hub', challenge, String(socket.frames[0].nonce), endpoint.identity),
-    });
+    socket.receive({ type: 'ready', version: LIVE_WIRE.version, ...options });
   const rule: LiveWatch = {
     id: randomUUID(),
     service: endpoint.identity.service,
@@ -59,7 +51,7 @@ function start() {
     maxCallsPerRequest: 30,
     maxSnapshotValuesPerCall: 60,
   };
-  return { endpoint, client, token, socket, accept, rule };
+  return { endpoint, client, socket, accept, rule };
 }
 
 beforeEach(() => {
@@ -71,11 +63,13 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
-it('仅通过双方认证后发布清单，错误凭据、断线和应用关闭时不遗留监听或重试', () => {
-  const { client, socket, token } = start();
+it('握手无需凭据，仅协议版本匹配后发布目录，断线后轮换中心地址', () => {
+  const { client, socket, endpoint } = start();
   expect(String(socket.url)).toBe('wss://registry.example/_internal/live-call-graph');
-  expect(JSON.stringify(socket.frames)).not.toContain(token);
-  socket.receive({ type: 'ready', proof: secret() });
+  expect(socket.frames).toEqual([
+    { type: 'hello', version: LIVE_WIRE.version, identity: endpoint.identity },
+  ]);
+  socket.receive({ type: 'ready', version: LIVE_WIRE.version - 1 });
   expect(socket.frames.map((f) => f.type)).toEqual(['hello']);
   expect(socket.readyState).toBe(3);
   vi.advanceTimersByTime(1500);

@@ -58,6 +58,12 @@ const discoveryResponseSchema = z.union([
   serviceMapSchema,
 ]);
 
+interface ObservationLease {
+  registryId: string;
+  leaseId?: string;
+}
+type RegistrationObserver = (lease: ObservationLease | undefined) => void;
+
 @Injectable()
 export class RegistryClientService implements AfterApplicationBootstrap, OnModuleDestroy {
   private readonly endpoints: RegistryEndpoints;
@@ -67,7 +73,8 @@ export class RegistryClientService implements AfterApplicationBootstrap, OnModul
   private readonly syncInterval: number;
   private readonly shutdown = new AbortController();
   private readonly strategy = new WeightedStrategy();
-  private instanceId: string;
+  private readonly instanceId: string;
+  private registrationObserver?: RegistrationObserver;
   private heartbeatTimer?: NodeJS.Timeout;
   private syncTimer?: NodeJS.Timeout;
   private syncing = false;
@@ -99,6 +106,29 @@ export class RegistryClientService implements AfterApplicationBootstrap, OnModul
         : parseControlPlaneToken(options.controlPlaneToken);
   }
 
+  /** 观测与注册共用服务身份及地址。回调在注册成功后触发，失败不会打断续租。 */
+  get observationTarget() {
+    const bound = !this.options.discoveryOnly && enableAutoRegister(getOptions().AppModule);
+    return {
+      service: this.options.serviceName,
+      host: this.options.serviceHost,
+      origins: [...this.endpoints.urls],
+      onRegistration: bound
+        ? (observer?: RegistrationObserver) => {
+            this.registrationObserver = observer;
+          }
+        : undefined,
+    };
+  }
+
+  private notifyRegistration(lease?: ObservationLease) {
+    try {
+      this.registrationObserver?.(lease);
+    } catch {
+      this.logger.warn('更新监控连接失败，服务注册不受影响');
+    }
+  }
+
   async afterApplicationBootstrap() {
     if (this.options.discoveryOnly) {
       await this.startServiceSync();
@@ -125,6 +155,7 @@ export class RegistryClientService implements AfterApplicationBootstrap, OnModul
     if (this.syncTimer) clearInterval(this.syncTimer);
     if (!this.registrationStarted) return;
     this.registrationStarted = false;
+    this.notifyRegistration();
     if (this.registrationRetryTimer) clearTimeout(this.registrationRetryTimer);
     this.stopHeartbeat();
     // 请求可能已到达注册中心，等待完成后下线，避免退出时留下活动实例。
@@ -165,7 +196,7 @@ export class RegistryClientService implements AfterApplicationBootstrap, OnModul
   }
 
   private async register() {
-    await this.endpoints.request(
+    const response = await this.endpoints.request(
       (url, requestOptions) =>
         axios.post(
           `${url}/api/registry/register`,
@@ -184,7 +215,11 @@ export class RegistryClientService implements AfterApplicationBootstrap, OnModul
     );
     this.logger.log(`Registered as ${this.instanceId}`);
 
-    if (this.registrationStarted) this.startHeartbeat();
+    if (this.registrationStarted) {
+      this.startHeartbeat();
+      const registered = unwrapResponsePayload<{ leaseId?: string } | undefined>(response?.data);
+      this.notifyRegistration({ registryId: this.instanceId, leaseId: registered?.leaseId });
+    }
   }
 
   private async unregister() {
@@ -228,6 +263,7 @@ export class RegistryClientService implements AfterApplicationBootstrap, OnModul
       }
       if (heartbeatResult.success === false) {
         this.stopHeartbeat();
+        this.notifyRegistration();
         await this.registerWithRetry(REGISTER_RETRY_INTERVAL);
       }
       this.logger.debug(`Heartbeat ${this.instanceId} ${heartbeatResult.success}`);

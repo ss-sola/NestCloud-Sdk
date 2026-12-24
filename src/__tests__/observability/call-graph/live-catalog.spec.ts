@@ -211,7 +211,9 @@ describe('原实例目录', () => {
         'GET /api/v2/catalog/by/:id',
       ]),
     );
-    expect(catalog.routes.some(({ path }) => /base|password/.test(path))).toBe(false);
+    expect(catalog.routes.map(({ id }) => id)).toEqual(
+      expect.arrayContaining(['GET /api/v2/items/base', 'POST /api/v2/items/password']),
+    );
     const graph = catalog.graphs[root];
     expect(graph.roots).toEqual(['system-service:ItemController.find']);
     expect(graph.nodes.map((node) => node.name)).toEqual([
@@ -230,8 +232,8 @@ describe('原实例目录', () => {
     expect(Reflect.getMetadata('permission', controller.find)).toBe('items.view');
     expect(controller.find.name).toBe('find');
     expect(controller.find.length).toBe(1);
-    expect(controller.sensitive).toBe(ItemController.prototype.sensitive);
-    expect(controller.inherited).toBe(FrameworkBase.prototype.inherited);
+    expect(controller.sensitive).not.toBe(ItemController.prototype.sensitive);
+    expect(controller.inherited).not.toBe(FrameworkBase.prototype.inherited);
     expect(app.get(UnscannedService).helper).toBe(UnscannedService.prototype.helper);
     expect(app.get(TestService).onModuleInit).toBe(TestService.prototype.onModuleInit);
     expect(getRemoteCallMetadata(app.get(TestService), 'client')).toMatchObject({
@@ -317,7 +319,7 @@ function hint(path: string, method = 'GET'): LiveRouteHint {
 }
 
 describe('业务范围和手工网关入口', () => {
-  it('网关提示直接定位真实 provider，复用同一方法的图，过滤敏感和无效提示', async () => {
+  it('网关提示直接定位真实 provider，复用同一方法的图，保留敏感路由并过滤无效提示', async () => {
     const app = await makeApp([GatewayProxyService, GatewayRouteService], GatewayModule);
     const { invoke, calls } = record();
     const hints = [
@@ -335,6 +337,10 @@ describe('业务范围和手工网关入口', () => {
     expect(catalog.routes.map((route) => route.id)).toEqual([
       'GET /api/system/accounts/list',
       'GET /api/knowledge/document/:id',
+      'POST /api/system/auth/login',
+      'POST /api/system/accounts/item',
+      'PUT /api/system/accounts/password',
+      'GET /_internal/live-call-graph',
     ]);
     expect(catalog.warnings).toHaveLength(1);
     const graph = catalog.graphs['GET /api/system/accounts/list'];
@@ -384,7 +390,7 @@ describe('业务范围和手工网关入口', () => {
     expect(app.get(ThirdPartyService).ping).toBe(ThirdPartyService.prototype.ping);
   });
 
-  it('配置中心只列出注册中心明确允许的只读操作，跳过自身监听、配置正文和心跳', async () => {
+  it('监控中心开放自身调用图、配置以及注册读写接口', async () => {
     @Controller('registry')
     class RegistryController {
       @Get('overview') overview() {
@@ -417,11 +423,18 @@ describe('业务范围和手工网关入口', () => {
     class ConfigModule {}
     const app = await makeApp(controllers, ConfigModule);
     const { invoke } = record();
-    const catalog = buildLiveCatalog(app, 'config-service', 'api', [], invoke);
-    expect(catalog.routes.map(({ id }) => id)).toEqual(['GET /api/registry/overview']);
-    expect(app.get(RegistryController).heartbeat).toBe(RegistryController.prototype.heartbeat);
-    expect(app.get(ConfigFileController).page).toBe(ConfigFileController.prototype.page);
-    expect(app.get(CallGraphController).graph).toBe(CallGraphController.prototype.graph);
+    const catalog = buildLiveCatalog(app, 'NestCloud', 'api', [], invoke);
+    expect(catalog.routes.map(({ id }) => id)).toEqual([
+      'GET /api/registry/overview',
+      'POST /api/registry/heartbeat/:id',
+      'GET /api/registry/discover/:name',
+      'PUT /api/registry/instance-weight',
+      'GET /api/config-files/page',
+      'GET /api/call-graph/graph',
+    ]);
+    expect(app.get(RegistryController).heartbeat).not.toBe(RegistryController.prototype.heartbeat);
+    expect(app.get(ConfigFileController).page).not.toBe(ConfigFileController.prototype.page);
+    expect(app.get(CallGraphController).graph).not.toBe(CallGraphController.prototype.graph);
   });
 
   it.each([
@@ -438,22 +451,22 @@ describe('业务范围和手工网关入口', () => {
     ['POST', '/api/admin/rotate-secret'],
     ['GET', '/api/SECRET'],
     ['POST', '/api/internal/service'],
-    ['GET', '/api/%61uth/login'],
-    ['GET', '/api/foo/../login'],
     ['GET', '/api/private/metrics'],
-  ])('拒绝敏感路由或非规范路径 %s %s', (method, path) => {
-    expect(canObserveRoute('gateway-service', method, path)).toBe(false);
-    expect(canObserveRoute('system-service', method, path)).toBe(false);
-  });
 
-  it.each([
     ['GET', '/api/system/accounts/item'],
     ['PUT', '/api/system/accounts/roles'],
     ['POST', '/api/chat/session'],
     ['GET', '/api/chat/session/list'],
     ['POST', '/api/file/batch-detail'],
     ['GET', '/api/knowledge/document/:id'],
-  ])('保留业务路径 %s %s', (method, path) => {
+  ])('任何服务都可以监听 %s %s', (method, path) => {
+    expect(canObserveRoute('new-service', method, path)).toBe(true);
     expect(canObserveRoute('gateway-service', method, path)).toBe(true);
   });
+  it.each(['/api/%61uth/login', '/api/foo/../login', '/api//a', '/api?a=1'])(
+    '拒绝无效的路由模板 %s',
+    (path) => {
+      expect(canObserveRoute('new-service', 'GET', path)).toBe(false);
+    },
+  );
 });

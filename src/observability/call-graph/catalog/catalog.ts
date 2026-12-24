@@ -65,6 +65,29 @@ function wrap(
   return Reflect.defineProperty(instance, name, { ...descriptor, value: wrapped });
 }
 
+/** Nest 也会绑定从父控制器继承的路由。优先子类定义，不包装父类原型。 */
+function methods(prototype: object, controller: boolean) {
+  const found = new Map<string, PropertyDescriptor>();
+  for (
+    let current = prototype;
+    current && current !== Object.prototype;
+    current = Object.getPrototypeOf(current)
+  ) {
+    for (const [name, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(current))) {
+      if (found.has(name)) continue;
+      if (
+        current !== prototype &&
+        (typeof descriptor.value !== 'function' ||
+          !Reflect.hasMetadata(METHOD_METADATA, descriptor.value))
+      )
+        continue;
+      found.set(name, descriptor);
+    }
+    if (!controller) break;
+  }
+  return found;
+}
+
 class CatalogBuilder {
   readonly catalog: LiveCatalog = { routes: [], warnings: [], graphs: {} };
   private readonly owners = new Map<object, CatalogOwner>();
@@ -111,11 +134,19 @@ class CatalogBuilder {
 
   private discover(wrapper: InstanceWrapper, modulePaths?: string[]): void {
     const type = wrapper.metatype;
-    if (!type || wrapper.isAlias || wrapper.isFactory || !canObserveType(type.name)) return;
-    const file = liveTypeFile(type);
-    if (!file || wrapper.scope === Scope.TRANSIENT || !wrapper.isDependencyTreeStatic()) return;
-    const instance: object = wrapper.instance;
-    if (!instance || !Object.isExtensible(instance) || this.owners.has(instance)) return;
+    if (
+      !type ||
+      wrapper.isAlias ||
+      wrapper.isFactory ||
+      (!modulePaths && !canObserveType(type.name))
+    )
+      return;
+    const file = liveTypeFile(type) ?? '';
+    const scoped = wrapper.scope === Scope.TRANSIENT || !wrapper.isDependencyTreeStatic();
+    if (!modulePaths && (!file || scoped)) return;
+    // 请求作用域没有可安全包装的单例，仍提供完整的入口目录和 HTTP 计时。
+    const instance: object = scoped ? {} : wrapper.instance;
+    if (!instance || this.owners.has(instance)) return;
 
     const count = (this.classes.get(type.name) ?? 0) + 1;
     this.classes.set(type.name, count);
@@ -123,20 +154,13 @@ class CatalogBuilder {
     const owner: CatalogOwner = { instance, methods: new Map() };
     this.owners.set(instance, owner);
     const artifact = readArtifact(file);
-    // 只处理业务类自身的方法，跳过继承的 SDK 增删改查、远程客户端代理、访问器和框架钩子。
-    for (const [name, descriptor] of Object.entries(
-      Object.getOwnPropertyDescriptors(type.prototype),
-    )) {
-      if (
-        typeof descriptor.value !== 'function' ||
-        !canObserveMethod(type.name, name) ||
-        Object.hasOwn(instance, name)
-      )
-        continue;
+    for (const [name, descriptor] of methods(type.prototype, !!modulePaths)) {
+      if (typeof descriptor.value !== 'function') continue;
       const routeMethod: RequestMethod | undefined = modulePaths
         ? Reflect.getMetadata(METHOD_METADATA, descriptor.value)
         : undefined;
       const method = routeMethod === undefined ? undefined : RequestMethod[routeMethod];
+      if (!method && (scoped || !canObserveMethod(type.name, name))) continue;
       const routePaths: string[] = [];
       if (method && modulePaths) {
         for (const base of modulePaths) {
@@ -151,7 +175,7 @@ class CatalogBuilder {
       }
 
       const source = methodSource(descriptor.value);
-      const offset = artifact.indexOf(source);
+      const offset = artifact ? artifact.indexOf(source) : -1;
       const qualified = className + '.' + name;
       const node: LiveNode = {
         id: this.service + ':' + qualified,
@@ -160,7 +184,12 @@ class CatalogBuilder {
         file,
         line: offset < 0 ? 0 : artifact.slice(0, offset).split('\n').length,
       };
-      if (!wrap(instance, name, descriptor, node, this.invoke)) continue;
+      const wrapped =
+        !scoped &&
+        !Object.hasOwn(instance, name) &&
+        Object.isExtensible(instance) &&
+        wrap(instance, name, descriptor, node, this.invoke);
+      if (!wrapped && !method) continue;
       const entry: CatalogMethod = { node, source, targets: new Set() };
       owner.methods.set(name, entry);
       const key = type.name + '.' + name;

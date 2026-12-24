@@ -18,7 +18,6 @@ const MAX_RECENT_HOPS = 4096;
 const ID = /^[A-Za-z0-9_:-]{1,64}$/;
 const SIGNATURE = /^[A-Za-z0-9_-]{43}$/;
 const TRACEPARENT = /^00-((?!0{32})[a-f0-9]{32})-(?!0{16})[a-f0-9]{16}-[a-f0-9]{2}$/;
-const INTERNAL_SERVICES = new Set<string>([...LIVE_WIRE.services, 'config-service']);
 
 interface ActiveWatch {
   key: Buffer;
@@ -34,7 +33,7 @@ interface Binding {
 }
 
 function trustedRpc({ service, fixedUrl }: LiveRpcTarget): boolean {
-  if (!INTERNAL_SERVICES.has(service)) return false;
+  if (!LIVE_WIRE.serviceName.test(service)) return false;
   if (!fixedUrl) return true; // 命名服务的注册发现地址。
   try {
     const url = new URL(fixedUrl);

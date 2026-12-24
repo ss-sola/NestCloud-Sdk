@@ -15,6 +15,7 @@ export class RecorderRoutes {
   constructor(
     private readonly service: string,
     routes: LiveRoute[],
+    private readonly prefix?: string,
   ) {
     for (const route of routes) {
       if (!canObserveRoute(service, route.method, route.path)) continue;
@@ -26,9 +27,15 @@ export class RecorderRoutes {
 
   match(req: Request): Match | undefined {
     let path = (req.originalUrl || req.url).split('?', 1)[0].replace(/\/$/, '') || '/';
-    if (this.service === 'config-service' && path.startsWith('/public/api/'))
-      path = path.slice('/public'.length);
+    if (this.prefix && path.startsWith(this.prefix + '/')) path = path.slice(this.prefix.length);
     const method = req.method.toUpperCase();
+    if (path.includes('%')) {
+      try {
+        path = decodeURI(path);
+      } catch {
+        return;
+      }
+    }
     if (!canObserveRoute(this.service, method, path)) return;
     const route = this.exact.get(method + ' ' + path) ?? this.exact.get('ALL ' + path);
     if (route) return { route };
