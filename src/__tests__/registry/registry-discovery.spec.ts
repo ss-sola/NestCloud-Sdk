@@ -1,4 +1,4 @@
-import { Injectable, Module, type INestApplication } from '@nestjs/common';
+import { Injectable, Logger, Module, type INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import axios from 'axios';
 import { validateSync } from 'class-validator';
@@ -269,6 +269,15 @@ describe('服务注册与发现', () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(registry.getInstances('files')).toEqual([]);
     expect(registry.getInstance('files')).toBeNull();
+  });
+
+  it('中心拒绝旧租约注销时不记录注销成功', async () => {
+    await start();
+    const log = vi.spyOn(Logger.prototype, 'log');
+    vi.mocked(axios.post).mockResolvedValueOnce({ data: { code: 200, data: false } });
+    await app!.close();
+    app = undefined;
+    expect(log).not.toHaveBeenCalledWith(expect.stringMatching(/^Unregistered /));
   });
 
   it('心跳请求失败后继续续约', async () => {

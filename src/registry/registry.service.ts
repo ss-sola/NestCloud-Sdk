@@ -252,7 +252,7 @@ export class RegistryClientService implements AfterApplicationBootstrap, OnModul
   private async unregister() {
     if (!this.leaseId) return;
     try {
-      await this.endpoints.request(
+      const response = await this.endpoints.request(
         (url, requestOptions) =>
           axios.post(
             `${url}/api/registry/unregister/${this.instanceId}`,
@@ -261,6 +261,10 @@ export class RegistryClientService implements AfterApplicationBootstrap, OnModul
           ),
         this.token,
       );
+      if (unwrapResponsePayload(response.data) !== true) {
+        this.logger.debug('当前租约未被注销，实例可能已下线或已由其他进程接管');
+        return;
+      }
       this.logger.log(`Unregistered ${this.instanceId}`);
     } catch (err: any) {
       this.logger.error(
