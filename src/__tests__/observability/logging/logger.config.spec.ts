@@ -83,7 +83,13 @@ import {
 import { AppLogger } from '@/observability/logging/logger.service';
 import { TRACE_LOG_ENTRY } from '@/observability/logging/trace-logger';
 
+const filesOpenedOnImport = dailyRotateFileMock.mock.calls.length;
+
 describe('logger.config', () => {
+  it('导入日志模块不打开日志文件', () => {
+    expect(filesOpenedOnImport).toBe(0);
+  });
+
   beforeEach(() => {
     consoleTransportMock.mockClear();
   });

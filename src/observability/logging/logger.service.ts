@@ -1,5 +1,5 @@
 import { encodeTraceEvent } from './trace-event';
-import { Injectable, LoggerService } from '@nestjs/common';
+import { Injectable, LoggerService, Optional } from '@nestjs/common';
 import * as winston from 'winston';
 import { createWinstonConfig } from './logger.config';
 import { getConfig } from '@/config/config.service';
@@ -16,7 +16,7 @@ type AppLoggerOptions = {
 export class AppLogger implements LoggerService {
   private logger: winston.Logger;
 
-  constructor(options: AppLoggerOptions = {}) {
+  constructor(@Optional() options: AppLoggerOptions = {}) {
     this.logger = winston.createLogger(
       createWinstonConfig(
         options.consoleLevel ?? this.resolveConsoleLevel(),

@@ -11,6 +11,7 @@ import { AfterAppBootstrapRunner } from '@/bootstrap/lifecycle/after-application
 import { enableTypeOrm } from '@/database/enable-typeorm.decorator';
 import { DatabaseIdempotencyService } from '@/database/idempotency/database-idempotency.service';
 import { recordLiveType } from '../observability/call-graph/catalog/catalog-source';
+import { AppLogger } from '../observability/logging/logger.service';
 function isInjectable(target: Provider): boolean {
   // @Injectable 触发了 design:paramtypes 元数据
   return Reflect.hasMetadata('__injectable__', target);
@@ -68,6 +69,7 @@ export async function register(module: Type<any>, pattern?: string): Promise<Dyn
     providers: [
       ...providers,
       ...(enableTypeOrm(module) ? [DatabaseIdempotencyService] : []),
+      AppLogger,
       ConfigInjectorService,
       AfterAppBootstrapRunner,
     ],
