@@ -6,7 +6,7 @@ import { AppLogger } from '../observability/logging/logger.service';
 import { TraceLogger } from '../observability/logging/trace-logger';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { trace } from '@opentelemetry/api';
-import { HttpException, HttpStatus, ValidationPipe } from '@nestjs/common';
+import { HttpException, HttpStatus, Logger, ValidationPipe } from '@nestjs/common';
 import { GlobalExceptionFilter } from '../exception/global.filter';
 import { register } from './auto-register';
 import { IOptions } from './bootstrap.options';
@@ -24,7 +24,6 @@ import { createRedisSession } from '../auth/session/redis-session';
 const accessLogger = new TraceLogger('HttpAccess');
 
 export async function bootstrap(options: IOptions) {
-  const logger = new AppLogger();
   try {
     setOptions(options);
     await initConfigCenter();
@@ -38,10 +37,12 @@ export async function bootstrap(options: IOptions) {
     const dynamicModule = await register(options.AppModule, pattern);
 
     const app = await NestFactory.create<NestExpressApplication>(dynamicModule, {
-      bufferLogs: true, // 缓冲日志直到自定义日志器准备好
-      logger,
+      bufferLogs: true,
       bodyParser: options.http?.bodyParser,
     });
+    const logger = app.get(AppLogger);
+    app.useLogger(logger);
+    app.flushLogs();
 
     if (globalPrefix) {
       app.setGlobalPrefix(globalPrefix);
@@ -132,7 +133,8 @@ export async function bootstrap(options: IOptions) {
     return app;
   } catch (err) {
     const error = err instanceof Error ? err : new Error(String(err));
-    logger.error('服务启动失败', error.stack || error.message, 'Bootstrap');
+    // 配置加载失败时尚无 AppLogger；接管后 Nest 会转发给同一个实例。
+    Logger.error('服务启动失败', error.stack || error.message, 'Bootstrap');
     process.exit(1);
   }
 }

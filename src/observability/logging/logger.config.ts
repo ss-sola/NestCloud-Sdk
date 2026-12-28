@@ -7,11 +7,6 @@ const LOG_LEVELS = ['error', 'warn', 'info', 'debug', 'verbose'] as const;
 
 export type ConsoleLogLevel = (typeof LOG_LEVELS)[number];
 
-// 获取当前年月作为目录（如 logs/2025-05）
-const now = new Date();
-const yearMonth = `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getDate()}`;
-const logDir = path.join(process.cwd(), 'logs', yearMonth);
-
 function createConsoleTransport(level: ConsoleLogLevel) {
   return new winston.transports.Console({
     level,
@@ -37,14 +32,11 @@ function levelFilter(level: string, traceOnly: boolean) {
   })();
 }
 
-// 创建每个等级对应的 transport
-const errorTransport = createDailyRotateTransport('error');
-const warnTransport = createDailyRotateTransport('warn');
-const infoTransport = createDailyRotateTransport('info');
-const debugTransport = createDailyRotateTransport('debug');
-const traceTransport = createDailyRotateTransport('info', true);
-// 通用的文件 transport 生成函数
-function createDailyRotateTransport(level: string, traceOnly = false): DailyRotateFile {
+function createDailyRotateTransport(
+  logDir: string,
+  level: string,
+  traceOnly = false,
+): DailyRotateFile {
   return new DailyRotateFile({
     level,
     dirname: logDir,
@@ -112,15 +104,23 @@ export function createWinstonConfig(
   enableConsole = true,
 ): winston.LoggerOptions {
   const resolvedConsoleLevel = normalizeConsoleLogLevel(consoleLevel);
+  const now = new Date();
+  const logDir = path.join(
+    process.cwd(),
+    'logs',
+    String(now.getFullYear()),
+    String(now.getMonth() + 1).padStart(2, '0'),
+    String(now.getDate()),
+  );
 
   return {
     transports: [
       ...(enableConsole ? [createConsoleTransport(resolvedConsoleLevel)] : []),
-      errorTransport,
-      infoTransport,
-      warnTransport,
-      debugTransport,
-      traceTransport,
+      createDailyRotateTransport(logDir, 'error'),
+      createDailyRotateTransport(logDir, 'info'),
+      createDailyRotateTransport(logDir, 'warn'),
+      createDailyRotateTransport(logDir, 'debug'),
+      createDailyRotateTransport(logDir, 'info', true),
     ],
     silent: false,
     exitOnError: false,
